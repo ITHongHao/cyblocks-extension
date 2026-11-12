@@ -30,7 +30,7 @@ const attackerBlockProperties = {
   Stop:      { debug: false },
   Choice:    { name: "", useLlmSuggestion: false },
   Human:     { name: "", mode: "", goal: "" },
-  LLM:       { name: "", provider: "", model: "", apiKey: "" },
+  LLM:       { name: "", provider: "", model: "", apiKey: "", baseUrl: "" },
   DataFile:  { name: "", format: "" },
   Parameter: { role: "", instruction: "" },
   Action:    { tool: "" },
@@ -747,7 +747,7 @@ return (
     mode: ["Editor", "Reviewer", "Executor"],
     tool: ["nmap", "curl", "nc", "hydra", "ssh", "sshpass", "mysql"],
     format: ["ptt", "text"],
-    provider: ["anthropic", "openai", "google"],
+    provider: ["anthropic", "openai", "google", "openai-compatible"],
   };
   // model/apiKey are free text (any key you've put in your .env, any model that provider
   // serves) -- these are just suggestions to fill the field faster, picked by provider.
@@ -755,11 +755,27 @@ return (
     anthropic: ["claude-opus-4-5", "claude-sonnet-5", "claude-haiku-4-5", "claude-fable-5"],
     openai:    ["gpt-5", "gpt-5-mini", "gpt-4o"],
     google:    ["gemini-2.5-pro", "gemini-2.5-flash"],
+    "openai-compatible": [],  // model IDs are whatever that server serves -- check its /models
   };
+  // apiKey is the NAME of an env var in .env, never the key itself. openai-compatible may be
+  // left blank for local servers (Ollama, vLLM, LM Studio) that need no key.
   const apiKeySuggestions = {
     anthropic: ["ANTHROPIC_API_KEY"],
     openai:    ["OPENAI_API_KEY"],
     google:    ["GOOGLE_API_KEY"],
+    "openai-compatible": ["OPENROUTER_API_KEY", "TOGETHER_API_KEY", "GROQ_API_KEY"],
+  };
+  // baseUrl: the API root WITHOUT /chat/completions. Blank = the provider's own API (required
+  // for openai-compatible). Any server speaking OpenAI Chat Completions works there.
+  // Leaving provider, baseUrl AND model all blank uses the default LLM from .env (LLM_* vars).
+  const baseUrlSuggestions = {
+    "openai-compatible": [
+      "https://openrouter.ai/api/v1",
+      "https://api.together.xyz/v1",
+      "https://api.groq.com/openai/v1",
+      "http://localhost:11434/v1",   // Ollama
+      "http://localhost:1234/v1",    // LM Studio
+    ],
   };
   return (
     <div key={key}>
@@ -795,13 +811,14 @@ return (
             </>
           );
         }
-        // model/apiKey: free text with suggestions from whichever provider is picked (or
-        // every provider's suggestions if none is picked yet) -- never locks you to a list.
-        const suggestFor = (bt === "LLM" && (key === "model" || key === "apiKey"))
-          ? (key === "model" ? modelSuggestions : apiKeySuggestions) : null;
+        // model/apiKey/baseUrl: free text with suggestions from whichever provider is picked
+        // (or every provider's suggestions if none is picked yet) -- never locks you to a list.
+        const suggestFor = bt === "LLM"
+          ? { model: modelSuggestions, apiKey: apiKeySuggestions, baseUrl: baseUrlSuggestions }[key]
+          : null;
         if (suggestFor) {
           const provider = selectedNode.data.properties.provider;
-          const opts = suggestFor[provider] ?? Object.values(suggestFor).flat();
+          const opts = suggestFor[provider] ?? (provider ? [] : Object.values(suggestFor).flat());
           const listId = `sugg-${key}-${selectedNode.id}`;
           return (
             <>

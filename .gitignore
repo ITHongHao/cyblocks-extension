@@ -7,7 +7,10 @@ runs/
 __pycache__/
 *.pyc
 __pycache__/
+# secrets: API keys live only in .env (and variants like .env.local) -- never commit them
 .env
+.env.*
+!.env.example
 
 # uv-managed virtualenv (uv.lock IS tracked -- this is an app, not a library)
 .venv/

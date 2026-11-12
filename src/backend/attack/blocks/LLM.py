@@ -2,6 +2,8 @@
 #instruction/parameter (laoded by the mapper)
 #Writeback uses the tree-op grammar our DataFile uses. 
 #The API key is read from an env var whose NAME is in the apiKey property
+#provider + baseUrl pick the endpoint: anthropic / openai / google natively, or "openai-compatible"
+#for any server that speaks the OpenAI Chat Completions standard (see PROVIDERS below)
 #each time this module is reached we open a new session and giev it contexta and the current state of the attack. 
 #The LLM is expected to return a set of updates to the PTT, which we apply to the shared data structure.
 
@@ -17,6 +19,71 @@ try:
     from dotenv import load_dotenv          # rather than hardcoding the API key in the code, we read it from a .env file for security
 except ImportError: # if not installed, we define a no-op load_dotenv so the code still runs, but the user must set the env var manually
     load_dotenv = lambda *a, **k: None
+import re, urllib.error
+
+MAX_TOKENS = 4096
+
+# provider -> (wire protocol, default API root, default env var holding the key).
+# Every provider honors the block's baseUrl, which replaces the default root -- so e.g. an
+# Anthropic-format proxy works under "anthropic". "openai-compatible" is the generic one: any
+# server speaking OpenAI Chat Completions (university/enterprise gateways, OpenRouter, Together, Groq, vLLM, Ollama,
+# LM Studio, LiteLLM, ...). It has no default root (baseUrl is required) and no default key
+# (local servers usually need none).
+PROVIDERS = {
+    "anthropic":         ("anthropic", "https://api.anthropic.com/v1",                      "ANTHROPIC_API_KEY"),
+    "openai":            ("openai",    "https://api.openai.com/v1",                         "OPENAI_API_KEY"),
+    "google":            ("google",    "https://generativelanguage.googleapis.com/v1beta",  "GOOGLE_API_KEY"),
+    "openai-compatible": ("openai",    None,                                                None),
+}
+PROVIDER_ALIASES = {"openai_compatible": "openai-compatible", "compatible": "openai-compatible",
+                    "custom": "openai-compatible", "gemini": "google", "claude": "anthropic"}
+
+# endpoint paths people tend to paste onto the root by mistake; we append these ourselves
+_ENDPOINT_SUFFIXES = {"openai": ("/chat/completions",), "anthropic": ("/messages",), "google": ()}
+# .env settings that define this machine's default LLM, used by blocks that leave provider,
+# baseUrl and model blank (see LLM._settings)
+DEFAULT_LLM_ENV = {"provider": "LLM_PROVIDER", "baseUrl": "LLM_BASE_URL",
+                   "model": "LLM_MODEL", "apiKey": "LLM_API_KEY_ENV"}
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_REASONING_TAGS = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)
+
+
+class LLMHTTPError(RuntimeError):
+    def __init__(self, status, url, body):
+        self.status, self.url, self.body = status, url, body
+        super().__init__(f"LLM API returned HTTP {status} from {url}: {body[:500]}")
+
+
+def _normalize_root(url, protocol):
+    url = url.strip().rstrip("/")
+    for suffix in _ENDPOINT_SUFFIXES.get(protocol, ()):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)].rstrip("/")
+    return url
+
+
+# open-weight reasoning models (DeepSeek-R1, Qwen3, ...) served through Ollama/vLLM often inline
+# their chain of thought as <think>...</think> in the reply text. Our reply parsers act on the
+# first TOOL:/DONE:/ADD line they see, so a line inside the thinking could hijack the action.
+def _strip_reasoning(text):
+    return _REASONING_TAGS.sub("", text or "").strip()
+
+
+# POST a JSON body and return the decoded JSON reply. urllib's own HTTPError only says
+# "HTTP Error 400: Bad Request"; the provider's error body is what actually tells you what's wrong
+# (bad model name, unsupported parameter, bad key...), so surface it.
+def _post_json(url, body, headers, ctx):
+    timeout = float(os.environ.get("LLM_TIMEOUT", "120"))   # local models can be slow
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json", **headers})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        raise LLMHTTPError(e.code, url, e.read().decode("utf-8", "replace")) from None
+    except urllib.error.URLError as e:
+        raise RuntimeError(f"Could not reach LLM API at {url}: {e.reason} "
+                           f"(is the server running / is baseUrl right?)") from None
 
 class LLM(Block):
     def run(self, data_stack):
@@ -131,8 +198,12 @@ class LLM(Block):
             control_queue.add(nxt)
 
     # which provider owns a model name, when the block doesn't say so itself (older exported
-    # attacks compiled before the "provider" property existed never set it)
-    def _guess_provider(self, model):
+    # attacks compiled before the "provider" property existed never set it). A block that has a
+    # baseUrl but no provider is assumed to be pointing at an OpenAI-compatible server, since that
+    # is the de-facto standard every gateway / local runtime speaks.
+    def _guess_provider(self, model, base_url=""):
+        if base_url:
+            return "openai-compatible"
         m = (model or "").lower()
         if m.startswith(("gpt", "o1", "o3", "o4")):
             return "openai"
@@ -142,45 +213,101 @@ class LLM(Block):
 
     def _call_api(self, prompt, transcript=None):#this is the function that actually calls the API and returns the response. It uses urllib to make a POST request to whichever provider this block is set to
         load_dotenv()                                        # read .env into os.environ
-        model = self.properties.get("model", "claude-sonnet-4-6") # in future we could use different models for different agents, but for now we are just using one model
-        provider = (self.properties.get("provider") or "").strip().lower() or self._guess_provider(model)
-        default_key_env = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "google": "GOOGLE_API_KEY"}
-        key_env = self.properties.get("apiKey") or default_key_env.get(provider, "ANTHROPIC_API_KEY")  # the VAR NAME we're reading from -- any key you've put in your .env
+        cfg = self._settings()
+        model = cfg["model"] or "claude-sonnet-4-6"
+        base_url = cfg["baseUrl"]
+        provider = cfg["provider"].lower() or self._guess_provider(model, base_url)
+        provider = PROVIDER_ALIASES.get(provider, provider)
+        if provider not in PROVIDERS:
+            raise RuntimeError(f"Unknown LLM provider {provider!r}; pick one of {sorted(PROVIDERS)}")
+        protocol, default_root, default_key_env = PROVIDERS[provider]
+        root = _normalize_root(base_url or default_root or "", protocol)
+        if not root:
+            raise RuntimeError(f"provider {provider!r} needs a baseUrl (the API root, e.g. "
+                               f"http://localhost:11434/v1 or https://openrouter.ai/api/v1)")
+        api_key = self._resolve_api_key(cfg["apiKey"] or default_key_env)
+        content = prompt if not transcript else f"{prompt}\n\n{transcript}"
+        ctx = ssl.create_default_context(cafile=certifi.where())
+        call = {"openai": self._call_openai, "anthropic": self._call_anthropic,
+                "google": self._call_google}[protocol]
+        text = _strip_reasoning(call(root, model, api_key, content, ctx))
+        if not text:
+            raise RuntimeError(f"LLM ({provider}, {model}) returned an empty reply")
+        return text
+
+    # The block's own provider/baseUrl/model/apiKey, or -- when provider, baseUrl and model are all
+    # left blank -- the developer's default LLM from .env (LLM_PROVIDER, LLM_BASE_URL, LLM_MODEL,
+    # LLM_API_KEY_ENV). That keeps canvases, demos and tests endpoint-agnostic: a blank LLM block
+    # uses whatever endpoint this machine is configured for, and nothing endpoint-specific gets
+    # committed. A block that names its own provider/baseUrl/model ignores the .env default.
+    def _settings(self):
+        props = {k: str(self.properties.get(k) or "").strip()
+                 for k in ("provider", "baseUrl", "model", "apiKey")}
+        if not (props["provider"] or props["baseUrl"] or props["model"]):
+            for prop, env in DEFAULT_LLM_ENV.items():
+                props[prop] = props[prop] or os.environ.get(env, "").strip()
+        return props
+
+    # The apiKey property holds the NAME of an env var (never the key itself, so keys don't end up
+    # in saved canvases / compiled main.py). Self-hosted OpenAI-compatible servers (Ollama, vLLM,
+    # LM Studio, llama.cpp) usually need no key at all, so for that provider a blank apiKey means
+    # "send no Authorization header" instead of an error.
+    def _resolve_api_key(self, key_env):
+        if not key_env:
+            return ""
+        if not _ENV_NAME.fullmatch(key_env):         # don't echo it: it's probably a pasted secret
+            raise RuntimeError("apiKey must be the NAME of an env var in your .env (e.g. "
+                               "MY_LLM_API_KEY), not the key itself")
         api_key = os.environ.get(key_env, "")
         if not api_key:                                      # fail clearly, not with a cryptic HTTP error
             raise RuntimeError(f"No API key: env var {key_env!r} is not set (check your .env)")
-        content = prompt if not transcript else f"{prompt}\n\n{transcript}"
-        ctx = ssl.create_default_context(cafile=certifi.where())
-        if provider == "openai":
-            return self._call_openai(model, api_key, content, ctx)
-        if provider == "google":
-            return self._call_google(model, api_key, content, ctx)
-        return self._call_anthropic(model, api_key, content, ctx)
+        return api_key
 
-    def _call_anthropic(self, model, api_key, content, ctx):
-        body = json.dumps({"model": model, "max_tokens": 4096,
-                           "messages": [{"role": "user", "content": content}]}).encode()# since urllib doesn't do json automatically, we have to encode the prompt as json and then encode it as bytes. The API expects a JSON payload with the model, max_tokens, and messages fields
-        req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body,
-            headers={"content-type": "application/json", "x-api-key": api_key,
-                     "anthropic-version": "2023-06-01"})
-        with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
-            return json.loads(resp.read())["content"][0]["text"]# we get the response as a JSON object and then extract the text from the first message in the content array
+    def _call_anthropic(self, root, model, api_key, content, ctx):
+        data = _post_json(f"{root}/messages",
+            {"model": model, "max_tokens": MAX_TOKENS,
+             "messages": [{"role": "user", "content": content}]},
+            {"x-api-key": api_key, "anthropic-version": "2023-06-01"}, ctx)
+        # content is a list of blocks; thinking/tool blocks have no "text", so join the text ones
+        return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
 
-    def _call_openai(self, model, api_key, content, ctx):
-        body = json.dumps({"model": model, "max_tokens": 4096,
-                           "messages": [{"role": "user", "content": content}]}).encode()
-        req = urllib.request.Request("https://api.openai.com/v1/chat/completions", data=body,
-            headers={"content-type": "application/json", "authorization": f"Bearer {api_key}"})
-        with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
-            return json.loads(resp.read())["choices"][0]["message"]["content"]
+    # OpenAI Chat Completions -- the wire format nearly every LLM API also speaks (OpenAI, hosted
+    # gateways, OpenRouter, Together, Groq, vLLM, Ollama, LM Studio, LiteLLM, and Anthropic's and
+    # Google's own compatibility endpoints). Only the root URL and the key change between them.
+    def _call_openai(self, root, model, api_key, content, ctx):
+        headers = {"authorization": f"Bearer {api_key}"} if api_key else {}
+        # OpenAI deprecated max_tokens in favor of max_completion_tokens (and its reasoning models
+        # reject max_tokens), while many compatible servers only understand max_tokens. Start with
+        # the one the endpoint most likely wants and swap once if it complains about it.
+        token_param = "max_completion_tokens" if "api.openai.com" in root else "max_tokens"
+        body = {"model": model, "messages": [{"role": "user", "content": content}],
+                token_param: MAX_TOKENS}
+        try:
+            data = _post_json(f"{root}/chat/completions", body, headers, ctx)
+        except LLMHTTPError as e:
+            other = "max_tokens" if token_param == "max_completion_tokens" else "max_completion_tokens"
+            if e.status != 400 or not ({token_param, other} & set(re.findall(r"max_\w+", e.body))):
+                raise
+            body[other] = body.pop(token_param)
+            data = _post_json(f"{root}/chat/completions", body, headers, ctx)
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"LLM response had no choices: {json.dumps(data)[:300]}")
+        msg = choices[0].get("message") or {}
+        text = msg.get("content")
+        if isinstance(text, list):                   # some servers return content as typed parts
+            text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
+        if not text:
+            raise RuntimeError(f"LLM returned no text (finish_reason="
+                               f"{choices[0].get('finish_reason')!r}); if this is a reasoning "
+                               f"model it may have spent its whole token budget thinking")
+        return text
 
-    def _call_google(self, model, api_key, content, ctx):
-        body = json.dumps({"contents": [{"parts": [{"text": content}]}]}).encode()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        req = urllib.request.Request(url, data=body,
-            headers={"content-type": "application/json", "x-goog-api-key": api_key})
-        with urllib.request.urlopen(req, context=ctx, timeout=60) as resp:
-            return json.loads(resp.read())["candidates"][0]["content"]["parts"][0]["text"]
+    def _call_google(self, root, model, api_key, content, ctx):
+        data = _post_json(f"{root}/models/{model}:generateContent",
+            {"contents": [{"parts": [{"text": content}]}]}, {"x-goog-api-key": api_key}, ctx)
+        parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+        return "".join(p.get("text", "") for p in parts if not p.get("thought"))
 
 #our paramester instructions alraedy return tasks with specific words, but our PTT does not use those words so we need to normalize them to the PTT's status values.
     def _apply_updates(self, ptt, reply):

@@ -17,7 +17,8 @@ environments and attacker systems once the IDE is open, see
 - **Python** 3.10+ and [**uv**](https://docs.astral.sh/uv/)
 - **Docker Desktop** (or another Docker daemon) we only need it once you deploy/run, not to just
   browse the canvas
-- An **API key for whichever LLM provider you want to use** (Anthropic, OpenAI, or Google) —
+- Access to an **LLM** — Anthropic, OpenAI, Google, or **any OpenAI-compatible API** (a hosted or
+  university gateway, OpenRouter, Together, Groq, a LiteLLM proxy, or a local Ollama / vLLM / LM Studio server) —
   only needed to run an attacker flow
 
 ## 1. Install
@@ -42,6 +43,48 @@ printf 'GOOGLE_API_KEY=your-key\n'           >> .env
 
 You don't need all three — only add the ones for the providers your `LLM` blocks are set to
 use.
+
+### Using any OpenAI-compatible API (OpenRouter, Together, a gateway, Ollama, vLLM, ...)
+
+Almost every LLM API and local runtime speaks the OpenAI **Chat Completions** standard
+(`POST <root>/chat/completions`, Bearer auth). On the `LLM` block set:
+
+| property   | value |
+|------------|-------|
+| `provider` | `openai-compatible` |
+| `baseUrl`  | the API root, **without** `/chat/completions` — e.g. `https://openrouter.ai/api/v1`, `http://localhost:11434/v1` (Ollama) |
+| `model`    | a model ID that server serves (check its `/models` list or dashboard) |
+| `apiKey`   | the **name** of the env var holding your key, e.g. `OPENROUTER_API_KEY` — never the key itself. Leave blank for local servers that need no key |
+
+```
+printf 'OPENROUTER_API_KEY=your-key\n' >> .env
+```
+
+### A default LLM for this machine
+
+To avoid typing endpoint details into every block (or committing them in canvases), set a
+default LLM in `.env` — see [`.env.example`](.env.example):
+
+```
+LLM_PROVIDER=openai-compatible
+LLM_BASE_URL=https://your-gateway.example.com/v1
+LLM_MODEL=your-model-id
+LLM_API_KEY_ENV=MY_GATEWAY_API_KEY   # name of the var holding the key
+MY_GATEWAY_API_KEY=...
+```
+
+Any `LLM` block whose `provider`, `baseUrl` **and** `model` are all blank uses it; a block that
+sets any of those uses its own settings instead. To check the default LLM end to end (a real
+API call, so it's opt-in): `LLM_LIVE=1 uv run python -m unittest tests.test_llm_live -v`.
+
+Notes:
+- If you leave `provider` blank but fill in `baseUrl`, the block assumes `openai-compatible`.
+- `baseUrl` also overrides the root for `anthropic` / `openai` / `google` (e.g. a proxy that
+  speaks that provider's native format). Blank means the provider's own API.
+- Reasoning models that inline `<think>...</think>` (DeepSeek-R1, Qwen3, ...) are fine — the
+  thinking is stripped before the reply is parsed.
+- Slow local model? Raise the request timeout (seconds, default 120): `LLM_TIMEOUT=600` in `.env`.
+- Errors show the server's own message (bad model name, unsupported parameter, bad key, ...).
 
 ## 3. Start everything
 
@@ -84,6 +127,7 @@ src/
     attack/          Attack runtime: block classes, control/data flow engine, mapper
                      that turns the IDE's attacker-canvas JSON into a runnable main.py
 docs/                Guide to modeling environments and attacker systems in the IDE
+tests/               Backend tests (stdlib unittest): uv run python -m unittest discover -s tests
 runs/                Generated: build artifacts, deploy logs, the compiled main.py
 ```
 

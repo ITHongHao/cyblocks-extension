@@ -14,7 +14,7 @@ script (`runs/attack/main.py`).
 | Block | Role |
 |---|---|
 | `Start` / `Stop` | first block in an attcak flow; final block, which prints the run's final state |
-| `LLM` | calls an LLM with a `Parameter`'s instruction + the current shared state |
+| `LLM` | calls an LLM with a `Parameter`'s instruction + the current shared state. `provider` is `anthropic`, `openai`, `google`, or `openai-compatible` (any OpenAI Chat Completions API: set `baseUrl` to its root, e.g. OpenRouter, a hosted gateway, Ollama); leave `provider`/`baseUrl`/`model` blank to use the default LLM from `.env`; `apiKey` is the *name* of an env var in `.env` — see the README |
 | `Human` | a human-in-the-loop step, with three `mode`s: `Editor` (sets the attack goal), `Reviewer` (pauses for a continue/override/suggest decision from the IDE), `Executor` (runs a command against the deployed environment) |
 | `Choice` | Actions wire into it; an agent (LLM/Human) seated inside it picks a tool by name and Choice looks up the matching `Action`, builds the shell command, and validates it |
 | `Action` | allowed tools (`nmap`, `curl`, `nc`, `hydra`, `ssh`, `sshpass`, `mysql`) wired into a `Choice` |
