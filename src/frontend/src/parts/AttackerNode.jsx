@@ -26,9 +26,10 @@ const AttackerNode = ({id, data }) => {
   const [cfMenuOpen, setCfMenuOpen] = useState(false);
   const updateNodeInternals = useUpdateNodeInternals();
  //we remeasure whenever the cf-out set or cradle size changes or edges attach to the old spot
+  const cfOutKey = data.enabledCfOut?.join(",");
    useEffect(() => {
     updateNodeInternals(id);
-  }, [id, data.enabledCfOut?.join(","), data.cradleW, data.cradleH, updateNodeInternals]);
+  }, [id, cfOutKey, data.cradleW, data.cradleH, updateNodeInternals]);
  
  //pick a border radius per category so each block shape hints at its role
   const shapeStyle =

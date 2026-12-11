@@ -5,6 +5,7 @@ from typing import Any
 import yaml
 from backend import common
 from .types import Env
+from .helpers import subnet_cidr_map
 from .render import render_host_docker, render_router_docker, render_router_entrypoint
 
 
@@ -44,7 +45,7 @@ def write_artifact(
             # iproute2 THREAD: pass the routed flag so the renderer installs iproute2 when needed.
             (node_dir / "Dockerfile").write_text(render_host_docker(item["image"], item["payloads"], item["routed"]))
         elif item["type"] == "router":
-            (node_dir / "entrypoint.sh").write_text(render_router_entrypoint())
+            (node_dir / "entrypoint.sh").write_text(render_router_entrypoint(list(subnet_cidr_map(env).values())))
             (node_dir / "Dockerfile").write_text(render_router_docker(item["image"]))
 
     return build

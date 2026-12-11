@@ -5,6 +5,7 @@
 # Role framing is adapted from PentestGPT's prompt_class.py (init + core working prompt)
 # OUTPUT FORMAT: we keep PentestGPT's behaviour but require the tree-op grammar our DataFile consumes
 from .block import Block
+from backend.benign import personas
 
 # The output contract every agent must follow 
 _OP_FORMAT = """
@@ -171,6 +172,8 @@ DEFAULT_INSTRUCTIONS = {
     "Generation": _GENERATION,
     "Parsing":    _PARSING,
     "ReasonAct":  _REASON_ACT,     # the single text-mode agent for the ooda attack
+    # benign office personas (generic text; the generator renders richer ones with real hosts/accounts)
+    **{role: personas.generic_prompt(role) for role in personas.TEMPLATES},
 
 }
 

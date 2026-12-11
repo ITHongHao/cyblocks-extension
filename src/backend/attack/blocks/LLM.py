@@ -7,7 +7,7 @@
 #each time this module is reached we open a new session and giev it contexta and the current state of the attack. 
 #The LLM is expected to return a set of updates to the PTT, which we apply to the shared data structure.
 
-import os, json, urllib.request #we need os so we can read the API key from the env var, json to parse the API response, and urllib to make the HTTP request
+import os, json, time, urllib.request #we need os so we can read the API key from the env var, json to parse the API response, and urllib to make the HTTP request
 #the api speaks json so we need to encode the prompt as json and decode the response as json
 from .block import Block
 import ssl, certifi
@@ -19,7 +19,7 @@ try:
     from dotenv import load_dotenv          # rather than hardcoding the API key in the code, we read it from a .env file for security
 except ImportError: # if not installed, we define a no-op load_dotenv so the code still runs, but the user must set the env var manually
     load_dotenv = lambda *a, **k: None
-import re, urllib.error
+import re, urllib.error, urllib.parse
 
 MAX_TOKENS = 4096
 
@@ -48,10 +48,54 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _REASONING_TAGS = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)
 
 
+class EmptyReply(RuntimeError):
+    """The model answered with no text (e.g. a reasoning model that spent its whole token budget thinking)."""
+
+
+EMPTY_REPLY_LIMIT = 3     # text mode: this many empty replies in a row end the session
+IDLE_MAX_DEFAULT = 300.0  # text mode: longest IDLE in seconds unless CYBLOCKS_IDLE_MAX says otherwise
+
+
+def _non_negative(value, default):
+    # float(value) clamped at 0; NaN, infinity or an unparsable value give `default`
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        return default
+    if x != x or x in (float("inf"), float("-inf")):
+        return default
+    return max(0.0, x)
+
+
 class LLMHTTPError(RuntimeError):
     def __init__(self, status, url, body):
         self.status, self.url, self.body = status, url, body
         super().__init__(f"LLM API returned HTTP {status} from {url}: {body[:500]}")
+
+
+# A canvas can be shared or imported, so its baseUrl is untrusted: a key from .env is only sent to
+# a host this machine already trusts -- a provider's default host, the host of LLM_BASE_URL, a host
+# listed in LLM_ALLOWED_HOSTS (comma-separated), or a local server. Otherwise a block could name any
+# env var as apiKey and point baseUrl at a server that collects it.
+ALLOWED_HOSTS_ENV = "LLM_ALLOWED_HOSTS"
+_LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _host(url):
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def key_host_allowed(root):
+    host = _host(root)
+    if not host:
+        return False
+    trusted = {_host(r) for _, r, _ in PROVIDERS.values() if r} | _LOCAL_HOSTS
+    trusted.add(_host(os.environ.get(DEFAULT_LLM_ENV["baseUrl"], "")))
+    trusted |= {h.strip().lower() for h in os.environ.get(ALLOWED_HOSTS_ENV, "").split(",") if h.strip()}
+    return host in trusted - {""}
 
 
 def _normalize_root(url, protocol):
@@ -153,13 +197,20 @@ class LLM(Block):
     def _run_text(self, data_stack, df):
         prompt = self.properties.get("instruction", "")#our parameters 
         transcript = df.render_tail(12)
-        reply = self._call_api(prompt, transcript)
+        try:
+            reply = self._call_api(prompt, transcript)
+        except EmptyReply as exc:
+            return self._empty_reply(df, exc)
+        self._empty_replies = 0
         tool, args = self._parse_reply(reply)
         if tool == "record":#recored each run 
             df.add_finding(args)
             df.append("llm", f"RECORD: {args}")
             print(f"[FOUND] {args}", flush=True)
             return                                  # no command to send to executor 
+        if tool == "idle":                          # benign pacing: pause like a person, run nothing
+            self._idle(df, args)
+            return
         if tool == "done":
             df.append("llm", "DONE")
             df.done = True
@@ -170,6 +221,35 @@ class LLM(Block):
             print(f"[RUN] {tool} {args}", flush=True)
         self.dispatch_choice(data_stack, tool, args)#sets self._label (done/next) that control() routes  depending on it 
 
+    # An empty model reply runs nothing: note it for the next turn and ask again (route "next"); after
+    # EMPTY_REPLY_LIMIT in a row end the session the way DONE: does instead of crashing the actor.
+    def _empty_reply(self, df, exc):
+        self._empty_replies = getattr(self, "_empty_replies", 0) + 1
+        df.append("note", "the model returned an empty reply; answer with exactly one action line")
+        if self._empty_replies >= EMPTY_REPLY_LIMIT:
+            df.append("llm", "DONE")
+            df.done = True
+            print(f"[AGENT] DONE after {self._empty_replies} empty model replies in a row ({exc})", flush=True)
+            print("[FINDINGS]\n" + df.render_findings(), flush=True)
+            self._label = "done"
+        else:
+            print(f"[AGENT] empty model reply ({self._empty_replies}/{EMPTY_REPLY_LIMIT}), asking again", flush=True)
+            self._label = "next"
+
+    # IDLE: <n> -- sleep min(n, CYBLOCKS_IDLE_MAX) scaled by CYBLOCKS_DELAY_SCALE (as Human Script delays are),
+    # leave a note for the next turn, dispatch nothing and route "next"
+    def _idle(self, df, args):
+        from .Human import _delay_scale
+        # NaN / unparsable / infinite -> the default; negative -> 0. Nothing invalid ever reaches time.sleep.
+        cap = _non_negative(os.environ.get("CYBLOCKS_IDLE_MAX", "300"), IDLE_MAX_DEFAULT)
+        secs = min(_non_negative(args, 30.0), cap)          # 30: the parser's default for a bad IDLE number
+        secs = int(secs) if secs == int(secs) else secs
+        df.append("llm", f"IDLE: {args}")
+        df.append("note", f"idle for {secs} s")
+        print(f"[AGENT] idle {secs}s", flush=True)
+        time.sleep(secs * _delay_scale())
+        self._label = "next"
+
         #redas the LLm reply and parse it to get one action out of the reply 
     def _parse_reply(self, reply):
         tool, args = "", ""
@@ -177,6 +257,9 @@ class LLM(Block):
             s = line.strip()
             if s.upper().startswith("DONE:"):
                 return "done", ""
+            if s.upper().startswith("IDLE:"):
+                m = re.match(r"\d+(?:\.\d+)?", s[5:].strip())
+                return "idle", m.group(0) if m else "30"   # bad/missing number -> 30 s
             if s.upper().startswith("RECORD:"):
                 return "record", s[7:].strip()   # everything after RECORD is the finding
             if s.upper().startswith("TOOL:"):
@@ -225,14 +308,19 @@ class LLM(Block):
         if not root:
             raise RuntimeError(f"provider {provider!r} needs a baseUrl (the API root, e.g. "
                                f"http://localhost:11434/v1 or https://openrouter.ai/api/v1)")
-        api_key = self._resolve_api_key(cfg["apiKey"] or default_key_env)
-        content = prompt if not transcript else f"{prompt}\n\n{transcript}"
+        key_env = cfg["apiKey"] or default_key_env
+        if key_env and not key_host_allowed(root):
+            raise RuntimeError(f"refusing to send an API key to {_host(root) or root!r}: it is not a "
+                               f"provider's host, LLM_BASE_URL's host or a local server; add it to "
+                               f"{ALLOWED_HOSTS_ENV} in your .env if you trust it")
+        api_key = self._resolve_api_key(key_env)
+        content =prompt if not transcript else f"{prompt}\n\n{transcript}"
         ctx = ssl.create_default_context(cafile=certifi.where())
         call = {"openai": self._call_openai, "anthropic": self._call_anthropic,
                 "google": self._call_google}[protocol]
         text = _strip_reasoning(call(root, model, api_key, content, ctx))
         if not text:
-            raise RuntimeError(f"LLM ({provider}, {model}) returned an empty reply")
+            raise EmptyReply(f"LLM ({provider}, {model}) returned an empty reply")
         return text
 
     # The block's own provider/baseUrl/model/apiKey, or -- when provider, baseUrl and model are all
@@ -298,7 +386,7 @@ class LLM(Block):
         if isinstance(text, list):                   # some servers return content as typed parts
             text = "".join(p.get("text", "") for p in text if isinstance(p, dict))
         if not text:
-            raise RuntimeError(f"LLM returned no text (finish_reason="
+            raise EmptyReply(f"LLM returned no text (finish_reason="
                                f"{choices[0].get('finish_reason')!r}); if this is a reasoning "
                                f"model it may have spent its whole token budget thinking")
         return text

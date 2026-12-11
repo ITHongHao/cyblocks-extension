@@ -62,15 +62,18 @@ class DataFile(Block):#this is the shared data structure that holds the PTT and 
 
     #this helper function handels the hand off between the choice and executor
     #
-    def set_command(self, command, task_id=None):
+    def set_command(self, command, task_id=None, meta=None):
         # Choice send the validated command here (task_id: ptt-mode only, None in text mode)
+        # meta = {"tool","args","decided_by"}: what the agent chose, kept for the action record
         self.command = command
         self.command_task_id = task_id
+        self.command_meta = meta
     #Executor pops teh command  via take_command()
     def take_command(self):
         # Executor reads and clears (so thesre is no repeated command run)
         cmd, self.command = self.command, None
         task_id, self.command_task_id = self.command_task_id, None
+        self.last_command_meta, self.command_meta = getattr(self, "command_meta", None), None
         return cmd, task_id
 
     # Reviewer stashes an override/suggest note here; whichever agent runs next pops it once via

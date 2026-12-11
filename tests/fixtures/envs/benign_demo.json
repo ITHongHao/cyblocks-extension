@@ -1,0 +1,322 @@
+{
+  "name": "Office Demo",
+  "hosts": [
+    {
+      "name": "workstation-1",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "workstation-2",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "intranet",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "fileserver",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "db",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    }
+  ],
+  "subnets": [
+    {
+      "name": "office",
+      "cidr": "172.30.0.0/24"
+    }
+  ],
+  "routers": [],
+  "services": [
+    {
+      "name": "user-tools",
+      "protocol": "",
+      "port": "",
+      "version": "client tools"
+    },
+    {
+      "name": "intranet-web",
+      "protocol": "http",
+      "port": "80",
+      "version": "nginx"
+    },
+    {
+      "name": "openssh-server",
+      "protocol": "ssh",
+      "port": "22",
+      "version": "OpenSSH"
+    },
+    {
+      "name": "ftp",
+      "protocol": "ftp",
+      "port": "21",
+      "version": "vsftpd (anon)"
+    },
+    {
+      "name": "company-db",
+      "protocol": "tcp",
+      "port": "3306",
+      "version": "MariaDB"
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "name": "anonymous-ftp-access",
+      "cve": "",
+      "description": "Anonymous FTP read access",
+      "severity": "medium"
+    }
+  ],
+  "misconfigurations": [],
+  "users": [
+    {
+      "name": "alice",
+      "privilege_level": "user",
+      "password": "alice-Pass1"
+    },
+    {
+      "name": "bob",
+      "privilege_level": "user",
+      "password": "bob-Pass1"
+    },
+    {
+      "name": "carol",
+      "privilege_level": "admin",
+      "password": "carol-Pass1"
+    }
+  ],
+  "files": [
+    {
+      "name": "notes.txt",
+      "path": "/home/alice/notes.txt",
+      "sensitivity": "internal",
+      "contents": "todo: quarterly report"
+    },
+    {
+      "name": "index.html",
+      "path": "/var/www/html/index.html",
+      "sensitivity": "internal",
+      "contents": "<html><head><title>Office Intranet</title></head><body><h1>Office Intranet</h1><ul><li><a href=\"/policies.html\">Policies</a></li><li><a href=\"/reports/q3.html\">Q3 report</a></li></ul></body></html>"
+    },
+    {
+      "name": "policies.html",
+      "path": "/var/www/html/policies.html",
+      "sensitivity": "internal",
+      "contents": "<html><head><title>Policies</title></head><body><h1>Policies</h1><p>Lock your screen. Rotate passwords every 90 days. File expenses by the 5th.</p></body></html>"
+    },
+    {
+      "name": "q3.html",
+      "path": "/var/www/html/reports/q3.html",
+      "sensitivity": "internal",
+      "contents": "<html><head><title>Q3 report</title></head><body><h1>Q3 report</h1><p>Revenue up 4% quarter over quarter. Hardware spend on budget.</p></body></html>"
+    },
+    {
+      "name": "secret.txt",
+      "path": "/srv/ftp/secret.txt",
+      "sensitivity": "secret",
+      "contents": "flag{office-ftp}"
+    },
+    {
+      "name": "budget.csv",
+      "path": "/srv/share/budget.csv",
+      "sensitivity": "internal",
+      "contents": "dept,quarter,budget,spent\nengineering,Q3,120000,98000\nfinance,Q3,40000,37500\nit,Q3,65000,61200\nsales,Q3,80000,84100\nsupport,Q3,30000,22400"
+    }
+  ],
+  "connections": [
+    {
+      "from": "office",
+      "to": "workstation-1",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "office",
+      "to": "workstation-2",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "office",
+      "to": "intranet",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "office",
+      "to": "fileserver",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "office",
+      "to": "db",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "user-tools",
+      "to": "workstation-1",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "user-tools",
+      "to": "workstation-2",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "intranet-web",
+      "to": "intranet",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "openssh-server",
+      "to": "fileserver",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "ftp",
+      "to": "fileserver",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "anonymous-ftp-access",
+      "to": "ftp",
+      "fromType": "Vulnerability",
+      "toType": "Service",
+      "kind": "vulnerability"
+    },
+    {
+      "from": "company-db",
+      "to": "db",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "alice",
+      "to": "workstation-1",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "bob",
+      "to": "workstation-1",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "carol",
+      "to": "workstation-2",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "alice",
+      "to": "fileserver",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "bob",
+      "to": "fileserver",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "carol",
+      "to": "fileserver",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "alice",
+      "to": "db",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "bob",
+      "to": "db",
+      "fromType": "User",
+      "toType": "Host",
+      "kind": "account"
+    },
+    {
+      "from": "notes.txt",
+      "to": "workstation-1",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    },
+    {
+      "from": "index.html",
+      "to": "intranet",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    },
+    {
+      "from": "policies.html",
+      "to": "intranet",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    },
+    {
+      "from": "q3.html",
+      "to": "intranet",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    },
+    {
+      "from": "secret.txt",
+      "to": "fileserver",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    },
+    {
+      "from": "budget.csv",
+      "to": "fileserver",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    }
+  ]
+}

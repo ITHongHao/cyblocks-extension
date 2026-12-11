@@ -1,11 +1,71 @@
 import argparse
 import ipaddress
 import shlex
+import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from backend import common
+from backend.compiler.hosts_routers import READY_MARKER
 from . import boot
+
+START_TIMEOUT_S = 240
+
+
+def _probe(runner, argv):
+    # one docker call; a hung or failed call counts as "no" instead of aborting the deploy
+    try:
+        return runner(argv)
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+
+def _running(runner, docker, container) -> bool:
+    out = _probe(runner, [docker, "inspect", "-f", "{{.State.Running}}", container])
+    if out is None or out.returncode != 0:
+        return False
+    text = out.stdout.decode() if isinstance(out.stdout, bytes) else (out.stdout or "")
+    return text.strip() == "true"
+
+
+def wait_until_started(docker: str, compose_path: Path, log: Path, *, timeout: float = START_TIMEOUT_S,
+                       interval: float = 2.0, runner=None) -> dict[str, str]:
+    # `compose up -d` returns once containers run, but a host's start script (mysqld + db init, sshd, nginx)
+    # may still be going. Wait until every host whose start script touches READY_MARKER has done so, so
+    # actors started right after deploy find their services ready. A container that is no longer running
+    # (crashed start script) is reported at once instead of being polled until the deadline.
+    # Returns {container: reason} for hosts that did not start (logged, not raised: deploy stays usable).
+    runner = runner or (lambda argv: subprocess.run(argv, capture_output=True, timeout=30))
+    services = (yaml.safe_load(Path(compose_path).read_text()) or {}).get("services", {})
+    pending = [s["container_name"] for s in services.values()
+               if READY_MARKER in " ".join(s.get("command") or []) and s.get("container_name")]
+    not_started: dict[str, str] = {}
+    deadline = time.monotonic() + timeout
+    while True:
+        still = []
+        for c in pending:
+            out = _probe(runner, [docker, "exec", c, "test", "-f", READY_MARKER])
+            if out is not None and out.returncode == 0:
+                continue
+            if not _running(runner, docker, c):
+                not_started[c] = "container is not running (start script exited?)"
+            else:
+                still.append(c)
+        pending = still
+        if not pending or time.monotonic() >= deadline:
+            break
+        time.sleep(interval)
+    for c in pending:
+        not_started[c] = f"services not started after {timeout:.0f}s"
+    if not_started:
+        with open(log, "a") as f:
+            for c, reason in not_started.items():
+                f.write(f"\nWARNING {c}: {reason}\n")
+    return not_started
+
 
 def apply_routes(docker: str, project: str, log: Path) -> None:
     # Sets each routed host's DEFAULT route to its router (the routing milestone). Reads the
@@ -110,6 +170,7 @@ def deploy(environment: dict[str, Any], *, docker: str, project_override: str | 
         # bridge_ifaces = [common.bridge_interface_name(network["id"]) for network in network_plan["networks"]]
         # ensure_host_bridge_forwarding(docker, bridge_ifaces, log)
     apply_routes(docker, project, log)
+    not_started = wait_until_started(docker, compose_path, log)
 
 
     # Step 5: persist state for the API / teardown.
@@ -118,6 +179,8 @@ def deploy(environment: dict[str, Any], *, docker: str, project_override: str | 
     #     common.write_json(env_run_dir / "deployment.json", state)
     #     return state
     state = {"project": project, "compose": str(compose_path), "log": str(log)}
+    if not_started:   # a warning, not a failure: the rest of the environment is up
+        state["warnings"] = [f"{c}: {reason}" for c, reason in not_started.items()]
 
     common.write_json(env_run_dir / "deployment.json", state)
     return state

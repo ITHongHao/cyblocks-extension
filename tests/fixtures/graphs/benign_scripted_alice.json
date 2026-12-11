@@ -1,0 +1,226 @@
+{
+  "blocks_on_canvas": [
+    {
+      "id": "bb1b0e9c-27e7-5794-b8fa-b75aff7443e9",
+      "name": "Start",
+      "properties": {}
+    },
+    {
+      "id": "db2d2021-b4da-5f8f-80f0-8fd7717863d5",
+      "name": "Choice",
+      "properties": {
+        "name": "tools",
+        "useLlmSuggestion": false
+      }
+    },
+    {
+      "id": "58e58a65-81fe-5534-93de-500969928782",
+      "name": "Human",
+      "properties": {
+        "goal": "",
+        "jitter_s": 0,
+        "mode": "Script",
+        "name": "benign-alice",
+        "repeat": 1,
+        "seed": 42,
+        "steps": "[{\"tool\": \"list-dir\", \"args\": \"/home/alice\", \"delay_s\": 33.2}, {\"tool\": \"db-query\", \"args\": \"172.30.0.14 alice alice-Pass1 -- SELECT dept, COUNT(*) FROM company.employees GROUP BY dept\", \"delay_s\": 18.3}, {\"tool\": \"db-query\", \"args\": \"172.30.0.14 alice alice-Pass1 -- SELECT COUNT(*) FROM company.orders\", \"delay_s\": 29.8}, {\"tool\": \"archive\", \"args\": \"/home/alice /tmp/alice-home.tgz\", \"delay_s\": 34.6}, {\"tool\": \"edit-file\", \"args\": \"/home/alice/notes.txt -- ask IT about the new laptop\", \"delay_s\": 18.8}, {\"tool\": \"browse\", \"args\": \"172.30.0.12 /policies.html\", \"delay_s\": 11.3}, {\"tool\": \"read-file\", \"args\": \"/home/alice/notes.txt\", \"delay_s\": 49.1}, {\"tool\": \"db-query\", \"args\": \"172.30.0.14 alice alice-Pass1 -- SELECT dept, COUNT(*) FROM company.employees GROUP BY dept\", \"delay_s\": 16.1}, {\"tool\": \"run-script\", \"args\": \"log-grep /home/alice/notes.txt todo\", \"delay_s\": 21.8}, {\"tool\": \"edit-file\", \"args\": \"/home/alice/notes.txt -- finished the first draft of the quarterly report\", \"delay_s\": 8.3}, {\"tool\": \"download\", \"args\": \"http://172.30.0.12/policies.html /home/alice/policies.html\", \"delay_s\": 48.5}, {\"tool\": \"run-script\", \"args\": \"log-grep /home/alice/policies.html meeting\", \"delay_s\": 14.6}, {\"tool\": \"edit-file\", \"args\": \"/home/alice/worklog.txt -- finished the first draft of the quarterly report\", \"delay_s\": 8.3}, {\"tool\": \"db-query\", \"args\": \"172.30.0.14 alice alice-Pass1 -- INSERT INTO company.orders (item, amount, created) VALUES ('stapler', 12.50, CURDATE())\", \"delay_s\": 25.6}, {\"tool\": \"run-script\", \"args\": \"wordcount /home/alice/policies.html\", \"delay_s\": 13.7}, {\"tool\": \"ssh-command\", \"args\": \"alice@172.30.0.13 alice-Pass1 -- tail -n 3 /srv/share/budget.csv\", \"delay_s\": 9.0}, {\"tool\": \"db-query\", \"args\": \"172.30.0.14 alice alice-Pass1 -- SHOW TABLES FROM company\", \"delay_s\": 34.6}, {\"tool\": \"db-query\", \"args\": \"172.30.0.14 alice alice-Pass1 -- SELECT dept, COUNT(*) FROM company.employees GROUP BY dept\", \"delay_s\": 33.8}, {\"tool\": \"run-script\", \"args\": \"wordcount /home/alice/policies.html\", \"delay_s\": 17.5}, {\"tool\": \"edit-file\", \"args\": \"/home/alice/todo.txt -- call facilities about the printer\", \"delay_s\": 15.8}]"
+      }
+    },
+    {
+      "id": "fe0549f3-061d-510b-919f-e52e1a052ed2",
+      "name": "DataFile",
+      "properties": {
+        "format": "text",
+        "name": "transcript"
+      }
+    },
+    {
+      "id": "1632fd0a-d7a6-5533-b579-66be5a7e4463",
+      "name": "Executor",
+      "properties": {
+        "container": "",
+        "host": "workstation-1",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "1242541b-e660-5e5d-9998-b031302b560b",
+      "name": "Stop",
+      "properties": {
+        "debug": false
+      }
+    },
+    {
+      "id": "07bcc9f3-e043-5bbf-82ee-88c48e6326d5",
+      "name": "Action",
+      "properties": {
+        "tool": "browse",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "6e3a8acd-5251-50a6-8ee4-3096cc22870b",
+      "name": "Action",
+      "properties": {
+        "tool": "download",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "22173a54-0843-5a44-952d-2f3565bf8abd",
+      "name": "Action",
+      "properties": {
+        "tool": "ssh-command",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "fd0996e1-0cb3-58b6-bcb5-04fdd7892894",
+      "name": "Action",
+      "properties": {
+        "tool": "db-query",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "17430b2a-bf54-58ab-bca3-f7884aeb48c5",
+      "name": "Action",
+      "properties": {
+        "tool": "edit-file",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "5b14d922-fe39-51d6-96c4-3a1c97826bc0",
+      "name": "Action",
+      "properties": {
+        "tool": "read-file",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "bab28c57-1a95-52c5-8a0a-5140b90a1ed9",
+      "name": "Action",
+      "properties": {
+        "tool": "list-dir",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "5b160775-363f-5a30-a766-ba32c9120abc",
+      "name": "Action",
+      "properties": {
+        "tool": "run-script",
+        "user": "alice"
+      }
+    },
+    {
+      "id": "de230ec5-0d25-5ed3-b535-b871023fe9ea",
+      "name": "Action",
+      "properties": {
+        "tool": "archive",
+        "user": "alice"
+      }
+    }
+  ],
+  "control_connections": [
+    {
+      "from": "bb1b0e9c-27e7-5794-b8fa-b75aff7443e9",
+      "label": "next",
+      "to": "58e58a65-81fe-5534-93de-500969928782"
+    },
+    {
+      "from": "58e58a65-81fe-5534-93de-500969928782",
+      "label": "done",
+      "to": "1242541b-e660-5e5d-9998-b031302b560b"
+    },
+    {
+      "from": "58e58a65-81fe-5534-93de-500969928782",
+      "label": "next",
+      "to": "1632fd0a-d7a6-5533-b579-66be5a7e4463"
+    },
+    {
+      "from": "1632fd0a-d7a6-5533-b579-66be5a7e4463",
+      "label": "next",
+      "to": "58e58a65-81fe-5534-93de-500969928782"
+    }
+  ],
+  "data_connections": [
+    {
+      "access": "write",
+      "from": "07bcc9f3-e043-5bbf-82ee-88c48e6326d5",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "6e3a8acd-5251-50a6-8ee4-3096cc22870b",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "22173a54-0843-5a44-952d-2f3565bf8abd",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "fd0996e1-0cb3-58b6-bcb5-04fdd7892894",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "17430b2a-bf54-58ab-bca3-f7884aeb48c5",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "5b14d922-fe39-51d6-96c4-3a1c97826bc0",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "bab28c57-1a95-52c5-8a0a-5140b90a1ed9",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "5b160775-363f-5a30-a766-ba32c9120abc",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "de230ec5-0d25-5ed3-b535-b871023fe9ea",
+      "to": "db2d2021-b4da-5f8f-80f0-8fd7717863d5"
+    },
+    {
+      "access": "write",
+      "from": "58e58a65-81fe-5534-93de-500969928782",
+      "to": "fe0549f3-061d-510b-919f-e52e1a052ed2"
+    },
+    {
+      "access": "read",
+      "from": "fe0549f3-061d-510b-919f-e52e1a052ed2",
+      "to": "1632fd0a-d7a6-5533-b579-66be5a7e4463"
+    },
+    {
+      "access": "write",
+      "from": "1632fd0a-d7a6-5533-b579-66be5a7e4463",
+      "to": "fe0549f3-061d-510b-919f-e52e1a052ed2"
+    },
+    {
+      "access": "write",
+      "from": "db2d2021-b4da-5f8f-80f0-8fd7717863d5",
+      "to": "58e58a65-81fe-5534-93de-500969928782"
+    }
+  ],
+  "generator": {
+    "actor_id": "benign-alice",
+    "host": "workstation-1",
+    "level": "limited",
+    "seed": 42,
+    "template": "Analyst",
+    "user": "alice",
+    "version": "1"
+  },
+  "name": "benign-alice",
+  "start": "bb1b0e9c-27e7-5794-b8fa-b75aff7443e9"
+}

@@ -24,9 +24,14 @@ def _host_name_counts(env: Env) -> dict[str, int]:
     return counts
 
 
+# Slugs the platform's own containers use (cyblocks_<project>_attacker): a host with such a name is
+# disambiguated like a duplicate, so it never shares a container name with the attacker.
+RESERVED_SLUGS = frozenset({"attacker"})
+
+
 def host_slug(env: Env, host: dict) -> str:
     base = common.slugify(host["name"])
-    if _host_name_counts(env).get(host["name"], 0) <= 1:
+    if _host_name_counts(env).get(host["name"], 0) <= 1 and base not in RESERVED_SLUGS:
         return base                                   # unique name -> friendly slug, unchanged
     seed = str(host.get("ip") or host.get("name"))    # IP is unique per host -> stable disambiguator
     return f"{base}-{hashlib.sha1(seed.encode()).hexdigest()[:6]}"

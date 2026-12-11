@@ -7,8 +7,9 @@
 # -Executor (runs the Generation agent's command against the envionmnet we have built, write output back to PTT)
 
 # All modes can reach the shared PTT via peek method
-import subprocess, sys, threading, queue, json
+import os, random, sys, threading, time, queue, json
 from .block import Block
+from . import exec_util
 
 # Reviewer mode needs a real live decision from whoever is driving the attack (via the API's
 # /attack-input route writing into this process's stdin pipe -- see api_backend.py). A plain
@@ -29,6 +30,14 @@ def _ensure_stdin_reader():
             for line in sys.stdin:
                 _stdin_queue.put(line.strip())
         threading.Thread(target=_reader, daemon=True).start()
+
+def _delay_scale():
+    # CYBLOCKS_DELAY_SCALE shrinks/stretches scripted delays and idles (tests use a small value)
+    try:
+        return max(0.0, float(os.environ.get("CYBLOCKS_DELAY_SCALE", "1")))
+    except ValueError:
+        return 1.0
+
 
 class Human(Block):
     def run(self, data_stack):
@@ -99,7 +108,7 @@ class Human(Block):
         command, task_id = ptt.take_command()
         if command:
             print(f"\n[human:executor] dispatched task {task_id}: {command}")
-            output = self._run_command(command)
+            output = self._run_command(command, getattr(ptt, "last_command_meta", None))
             if output is None:                # declined via the confirm prompt
                 return
             print(f"[human:executor] output:\n{output}")
@@ -153,31 +162,80 @@ class Human(Block):
     # container name is computed from the project (matches deploy_attacker's convention).
     # Returns None if a human declined via the confirm prompt (mode="Executor" only asks when
     # confirm=true), otherwise the combined stdout+stderr.
-    def _run_command(self, command):
-        project = self.properties.get("project", "env-1")#if there was no project specified, use the default
-        container = f"cyblocks_{project}_attacker" #so it can match the naming convention
-        full = ["docker", "exec", container, "bash", "-lc", command] # we add sh because it preserves pipes and quotes intact inside the continer
-
+    def _run_command(self, command, meta=None):
         #After finding the command to execute the human in the loop gets asked if teh command should be executed or skiped
         if self.properties.get("confirm", False):#disabled for now if we want human approval we change it to true
-            if input(f"run this command? [{' '.join(full)}] (y/n): ").strip().lower() != "y":
+            if input(f"run this command? [{command}] (y/n): ").strip().lower() != "y":
                 print("[human:executor] skipped by human")
                 return None
-        #capture the output of the command
-        try:
-            out = subprocess.run(full, capture_output=True, text=True, timeout=300)
-            return (out.stdout + out.stderr).strip()
-        except Exception as exc:
-            return f"ERROR: {exc}"
+        # target: properties.container, else the project's host (properties.host) / attacker
+        # container, with the project taken from properties.project or the run context.
+        return exec_util.execute(self.properties, command, meta, shell=exec_util.BASH_LOGIN)
 
 # show the transcript, read TOOL/ARGS (or DONE) from the keyboard, and route through dispatch_choice exactly like how our LLM does
     def _run_text(self, data_stack, df):
+        if self.properties.get("mode") == "Script":
+            return self._run_script(data_stack, df)
         print(df.render())
         tool = input("TOOL (or DONE): ").strip()
         if tool.upper() == "DONE":
             return self.dispatch_choice(data_stack, "done", "")
         args = input("ARGS: ").strip()
         self.dispatch_choice(data_stack, tool, args)
+    # --- Script mode: a deterministic, seeded list of timed steps (no LLM, no keyboard) ---------
+    # properties: steps = JSON string or list of {"tool","args","delay_s"}; seed; jitter_s
+    # (default 0); repeat (default 1). Each turn sleeps delay_s +/- jitter and then dispatches the
+    # next step through the SAME Choice -> Action -> Executor path an LLM uses, so the action
+    # records look identical. After the last step it signals done.
+    @property
+    def decided_by(self):
+        return "script" if self.properties.get("mode") == "Script" else "human"
+
+    def script_steps(self):
+        raw = self.properties.get("steps") or []
+        if isinstance(raw, str):
+            raw = json.loads(raw) if raw.strip() else []
+        if not isinstance(raw, list):
+            raise ValueError("Human Script mode: steps must be a JSON list of {tool, args, delay_s}")
+        try:
+            repeat = max(1, int(self.properties.get("repeat") or 1))
+        except (TypeError, ValueError):
+            repeat = 1
+        steps = []
+        for _ in range(repeat):
+            for step in raw:
+                if not isinstance(step, dict) or not step.get("tool"):
+                    raise ValueError(f"Human Script mode: bad step {step!r}")
+                steps.append({"tool": str(step["tool"]), "args": str(step.get("args", "")),
+                              "delay_s": float(step.get("delay_s") or 0)})
+        return steps
+
+    def script_delay(self, step):
+        if not hasattr(self, "_rng"):
+            seed = self.properties.get("seed")
+            self._rng = random.Random(str(seed) if seed not in (None, "") else "0")
+        try:
+            jitter = abs(float(self.properties.get("jitter_s") or 0))
+        except (TypeError, ValueError):
+            jitter = 0.0
+        delta = self._rng.uniform(-jitter, jitter) if jitter else 0.0
+        return max(0.0, step["delay_s"] + delta)
+
+    def _run_script(self, data_stack, df):
+        if not hasattr(self, "_steps"):
+            self._steps, self._step_index = self.script_steps(), 0
+        if self._step_index >= len(self._steps):
+            print("[human:script] all steps done", flush=True)
+            return self.dispatch_choice(data_stack, "done", "")
+        step = self._steps[self._step_index]
+        self._step_index += 1
+        delay = self.script_delay(step) * _delay_scale()
+        if delay > 0:
+            getattr(self, "_sleep", time.sleep)(delay)
+        print(f"[RUN] {step['tool']} {step['args']}", flush=True)
+        df.append("script", f"TOOL: {step['tool']}\nARGS: {step['args']}")
+        self.dispatch_choice(data_stack, step["tool"], step["args"])
+
 #follow the cf-out matching _label (set by dispatch_choice) if nothing is set we fall back to the next edge 
     def control(self, control_queue, edges):   # mirrors LLM
         from ..runtime import resolve

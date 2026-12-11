@@ -1,0 +1,6 @@
+{
+  "helper": "cyblocks-telemetry:1",
+  "helper_base": "alpine:3.20",
+  "probe": "alpine:3.20",
+  "falco": "falcosecurity/falco:0.45.2@sha256:1562a643953f938e02f47319b5214d93a235f11f646d60e9b8a516fd5a64698e"
+}

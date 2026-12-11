@@ -1,0 +1,14 @@
+{
+  "schema": "cyblocks.scenario.v1",
+  "name": "web-exec",
+  "family": "web-application-compromise",
+  "objective": "Use the CGI header-injection bug on the web host to make the web server itself create /tmp/web_exec_marker.",
+  "target": {"host": "web", "service": "http"},
+  "start": {"from": "attacker-container", "foothold": "network reachability to web:80; no credentials needed"},
+  "allowed_tools": ["curl"],
+  "success_check": {
+    "attacker_output_regex": null,
+    "container_probe": {"container": "cyblocks_web-exec_web", "command": "cat /tmp/web_exec_marker",
+                         "expect_regex": "web-exec-pwned"}
+  }
+}

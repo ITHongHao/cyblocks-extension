@@ -9,10 +9,10 @@
 # task via set_result/set_status so the Parsing agent sees it next turn.
 # Never blocks on input -- this block is meant to make the attack autonomous
 # end-to-end after the goal is set.
-import subprocess
 from .block import Block
+from . import exec_util
 
-EXEC_TIMEOUT = 300   # seconds( we do not want it to be stuck on one command)
+EXEC_TIMEOUT = exec_util.EXEC_TIMEOUT   # seconds( we do not want it to be stuck on one command)
 
 class Executor(Block):
 
@@ -28,7 +28,7 @@ class Executor(Block):
         if not command:
             df.append("note", "executor: no command to run this turn")
             return
-        output = self._run_in_attacker(command)
+        output = self._run_in_attacker(command, getattr(df, "last_command_meta", None))
         df.append("tool-output", f"$ {command}\n{output}")
 
     #prefer a command Generation dispatched through Choice/Action (validated, reliable); only fall
@@ -37,7 +37,7 @@ class Executor(Block):
         command, task_id = ptt.take_command()
         if command:
             print(f"[executor] dispatched task {task_id}: {command}")
-            output = self._run_in_attacker(command)
+            output = self._run_in_attacker(command, getattr(ptt, "last_command_meta", None))
             print(f"[executor] output:\n{output}")
             if task_id:
                 try:
@@ -79,35 +79,9 @@ class Executor(Block):
                 return n
         return None
 
- # run the command from inside our atatcker continer + capture the output to be written to datafile
-    def _run_in_attacker(self, command):
-        container = self._attacker_container()
-        if not container:
-            return "(executor error: attacker container not found)"
-        try:
-            proc = subprocess.run(
-                ["docker", "exec", container, "sh", "-c", command],
-                capture_output=True, text=True, timeout=EXEC_TIMEOUT,
-            )
-            out = (proc.stdout or "") + (proc.stderr or "")
-            return out.strip() or "(no output)"
-        except subprocess.TimeoutExpired:
-            return f"(command timed out after {EXEC_TIMEOUT}s)"
-        except Exception as e:
-            return f"(executor error: {e})"
-
-#pick the container to exec into ehich is  an explicit container given b property 
-#else discover the running attacker container by name
-    def _attacker_container(self):
-        # 
-        if self.properties.get("container"):
-            return self.properties["container"]
-        try:
-            r = subprocess.run(
-                ["docker", "ps", "--filter", "name=attacker", "--format", "{{.Names}}"],
-                capture_output=True, text=True, timeout=10,
-            )
-            names = [n for n in r.stdout.split() if n.endswith("attacker")]
-            return names[0] if names else None
-        except Exception:
-            return None
+    # run the command in the target container + capture the output to be written to the datafile.
+    # Target = properties.container, else the project's host named by properties.host, else the
+    # project's attacker container. properties.user runs it as that account (docker exec -u).
+    # Inside an experiment run this also writes the action record (see exec_util).
+    def _run_in_attacker(self, command, meta=None):
+        return exec_util.execute(self.properties, command, meta)

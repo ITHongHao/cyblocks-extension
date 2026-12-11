@@ -1,7 +1,63 @@
+import base64
 import posixpath
+import re
+import shlex
 
 from .types import Payloads
+from backend.library import services as service_library
 from backend.library import vulnerabilities
+
+DB_INIT_PATH = "/opt/cyblocks/db-init.sql"
+_SQL_IDENT = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def write_file_line(path: str, contents: str, owner: str | None = None) -> str:
+    # One RUN line that writes `contents` to `path` byte-for-byte. The text travels as base64, so
+    # quotes, newlines and shell metacharacters in it cannot break (or inject into) the build.
+    parent = posixpath.dirname(path) or "/"
+    line = f"RUN mkdir -p {shlex.quote(parent)} && echo {_b64(contents)} | base64 -d > {shlex.quote(path)}"
+    if owner:
+        line += f" && chown {owner}:{owner} {shlex.quote(path)}"
+    return line
+
+
+def _sql_str(value: str) -> str:
+    return "'" + str(value).replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def render_db_init_sql(users: list[dict]) -> str:
+    # Seed data for the `company-db` service plus one database account per User block bound to
+    # the host (same name and password as the OS account). Idempotent, so a container restart
+    # can replay it.
+    sql = [
+        "CREATE DATABASE IF NOT EXISTS company;",
+        "CREATE TABLE IF NOT EXISTS company.employees (id INT PRIMARY KEY, name VARCHAR(64), dept VARCHAR(32));",
+        "CREATE TABLE IF NOT EXISTS company.orders (id INT PRIMARY KEY AUTO_INCREMENT, item VARCHAR(64), amount DECIMAL(10,2), created DATE);",
+        "INSERT IGNORE INTO company.employees (id, name, dept) VALUES "
+        "(1,'Alice Martin','engineering'),(2,'Bob Chen','finance'),(3,'Carol Diaz','it'),(4,'Dan Okafor','sales'),"
+        "(5,'Eve Larsen','engineering'),(6,'Farid Aziz','finance'),(7,'Grace Kim','sales'),(8,'Hugo Brandt','support'),"
+        "(9,'Ines Costa','support'),(10,'Jun Sato','engineering');",
+        "INSERT IGNORE INTO company.orders (id, item, amount, created) VALUES "
+        "(1,'laptop',1450.00,'2026-07-02'),(2,'monitor',320.50,'2026-07-09'),(3,'keyboard',79.90,'2026-07-15'),"
+        "(4,'licenses',2200.00,'2026-08-01'),(5,'dock',189.00,'2026-08-11'),(6,'headset',99.00,'2026-08-19'),"
+        "(7,'laptop',1510.00,'2026-09-03'),(8,'chairs',860.00,'2026-09-12'),(9,'cables',45.25,'2026-09-20'),"
+        "(10,'server',5400.00,'2026-09-28');",
+    ]
+    for user in users:
+        name = str(user.get("name", ""))
+        if not _SQL_IDENT.fullmatch(name):
+            continue                      # not expressible as a safe account name -> no DB account
+        account = f"{_sql_str(name)}@'%'"
+        password = _sql_str(user.get("password") or "")
+        sql.append(f"CREATE USER IF NOT EXISTS {account} IDENTIFIED BY {password};")
+        sql.append(f"ALTER USER {account} IDENTIFIED BY {password};")
+        sql.append(f"GRANT SELECT, INSERT, UPDATE ON company.* TO {account};")
+    sql.append("FLUSH PRIVILEGES;")
+    return "\n".join(sql) + "\n"
 
 
 def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = False) -> str:
@@ -17,6 +73,13 @@ def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = F
     # Step 2: services -> install layers (portable across debian/alpine/rhel), then EXPOSE.
     for service in payloads_for_host["services"]:
         pkg = service["name"]   # the PACKAGE name -- NOT the whole service dict
+        recipe = service_library.recipe_lines(pkg)
+        if recipe:
+            # catalog entry with its own install recipe (services.json "lines"), like vulns have
+            dockerfile += "\n".join(recipe) + "\n"
+            if service.get("port"):
+                dockerfile += f"EXPOSE {service['port']}\n"
+            continue
         # Best-effort install: a service may be a LOGICAL anchor rather than an apt package -- e.g.
         # a web app served by the base image (struts on a tomcat:* host) or a vuln that installs its
         # own software. Those have no package by that name, so we end the chain with `|| true` and
@@ -66,19 +129,25 @@ def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = F
     for user in payloads_for_host["users"]:
         dockerfile += f"RUN useradd -m -s /bin/bash {user['name']}\n"
         if user.get("password"):
-            dockerfile += f"RUN echo '{user['name']}:{user['password']}' | chpasswd\n"
+            # base64 so a quote in the password cannot break the build
+            dockerfile += f"RUN echo {_b64(user['name'] + ':' + user['password'])} | base64 -d | chpasswd\n"
         if user.get("privilege_level") in ("admin", "root"):
             dockerfile += f"RUN usermod -aG sudo {user['name']} || usermod -aG wheel {user['name']}\n"
 
-    # Step 7 (users/files milestone): write files from payloads_for_host["files"].
-    #   The File block has NO contents field yet, so write a marker (sensitivity, else name) to path.
-    #   Ensure the parent dir exists first.
-    #   FUTURE: if a `contents` property is added to the File block (frontend + Service TypedDict),
-    #           write that instead of the marker.
+    # Step 7 (users/files milestone): write files from payloads_for_host["files"], AFTER users so
+    #   a file under /home/<user>/ can be handed to that user. Contents fall back to the
+    #   sensitivity label, then the name.
+    bound_users = {u["name"] for u in payloads_for_host["users"]}
     for f in payloads_for_host["files"]:
-        parent = posixpath.dirname(f["path"]) or "/"
         body = f.get("contents") or f.get("sensitivity") or f["name"]#so our file can always fall back to abody if one was not set up 
-        dockerfile += f"RUN mkdir -p {parent} && echo '{body}' > {f['path']}\n"
+        parts = f["path"].split("/")
+        owner = parts[2] if len(parts) > 3 and parts[1] == "home" and parts[2] in bound_users else None
+        dockerfile += write_file_line(f["path"], body + "\n", owner) + "\n"
+
+    # Step 8: services that need generated seed data (company-db) get their init SQL, built from
+    #   the users bound to this host.
+    if any(service_library.needs_db_init(s.get("name", "")) for s in payloads_for_host["services"]):
+        dockerfile += write_file_line(DB_INIT_PATH, render_db_init_sql(payloads_for_host["users"])) + "\n"
 
     # Step 5: done -- one string, already newline-terminated per line.
     return dockerfile
@@ -100,12 +169,18 @@ def render_router_docker(image: str) -> str:
     return dockerfile
 
 
-def render_router_entrypoint() -> str:
+def render_router_entrypoint(env_cidrs: list[str] | None = None) -> str:
     # Enable forwarding + NAT, then HAND OFF: run the given command if there is one, else stay alive.
     # Without the keep-alive the script returns after setup and the router container Exits (0) -- but
     # the router must keep running to forward traffic for the subnets it bridges.
+    #
+    # NAT scope: only traffic LEAVING the environment is masqueraded. For every environment subnet
+    # a RETURN rule comes first, so internal flows keep their real source IP (a server sees the
+    # client, not the router) -- needed for attribution and true to a single organisation's network.
     entrypoint = "#!/bin/sh\n"
     entrypoint += "sysctl -w net.ipv4.ip_forward=1\n"
+    for cidr in env_cidrs or []:
+        entrypoint += f"iptables -t nat -A POSTROUTING -d {cidr} -j RETURN\n"
     entrypoint += "iptables -t nat -A POSTROUTING -j MASQUERADE\n"
     entrypoint += "if [ \"$#\" -gt 0 ]; then\n"
     entrypoint += "  exec \"$@\"\n"

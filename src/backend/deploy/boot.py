@@ -84,10 +84,24 @@ def _stop_docker_linux(log_path: Path | None = None) -> None:
 
 
 # --- OS dispatcher (the public API) ----------------------------------------
+def _colima_is_the_backend() -> bool:
+    # Only manage Colima when it is the backend in use: the resolved endpoint is a Colima
+    # socket, or nothing answered at all and Colima is installed.
+    if not shutil.which("colima"):
+        return False
+    try:
+        resolved = common.resolve_docker_host()
+    except RuntimeError:
+        return False
+    return "colima" in resolved["host"].lower() or not resolved["host"]
+
+
 def ensure_docker_backend_running(log_path: Path | None = None) -> None:
     system = platform.system().lower()
     if system == "darwin":
-        _start_colima(log_path)
+        if _colima_is_the_backend():
+            _start_colima(log_path)
+        # any other backend (Docker Desktop, ...): common.ensure_docker_ready() verifies `docker info`.
     elif system == "linux":
         _start_docker_linux(log_path)
     # other OSes: common.ensure_docker_ready() raises the unsupported-system error.
@@ -96,6 +110,7 @@ def ensure_docker_backend_running(log_path: Path | None = None) -> None:
 def stop_docker_backend(log_path: Path | None = None) -> None:
     system = platform.system().lower()
     if system == "darwin":
-        _stop_colima(log_path)
+        if _colima_is_the_backend():
+            _stop_colima(log_path)
     elif system == "linux":
         _stop_docker_linux(log_path)

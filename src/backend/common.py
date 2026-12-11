@@ -38,8 +38,7 @@ def docker_bin() -> str:
     # Prefer the standalone Docker Engine CLI over Docker Desktop's client. On Apple-Silicon macOS
     # the Homebrew (engine) client is /opt/homebrew/bin/docker while Desktop's is
     # /usr/local/bin/docker; on Linux the distro client is /usr/bin/docker. Falls back to PATH.
-    # (The daemon is pinned to Colima via DOCKER_HOST regardless -- this just avoids invoking the
-    # Desktop client.)
+    # (The daemon is chosen by configure_docker_cli_environment; this only picks the client.)
     for candidate in ("/opt/homebrew/bin/docker", "/usr/bin/docker"):
         if Path(candidate).exists():
             return candidate
@@ -74,14 +73,101 @@ def _link_cli_plugins(docker_config: Path) -> None:
             except OSError:
                 pass
 
-#This function configures the Docker CLI environment variables and settings.
-#the CLI needs to be configured to use the isolated Docker environment.
-#the CLI also needs to know where the isolated Docker environment is located.(The socket path)
-#it reads this path from the DOCKER_HOST environment variable.
-#if the DOCKER_HOST environment variable is not set this function is supposed to figure out the right socket patha and set it for the OS
+# --- Docker daemon discovery (backend-agnostic) -------------------------------------------
+# Order: an explicit DOCKER_HOST, then the user's active docker context (Docker Desktop, Colima,
+# Rancher, OrbStack, ...), then a socket search (Colima on macOS, rootless/rootful on Linux).
+# The context lives in the user's real ~/.docker, so it must be read BEFORE DOCKER_CONFIG is
+# pointed at our isolated dir; we then pin DOCKER_HOST so the isolated config can't lose it.
+
+def _context_endpoint() -> tuple[str, str]:
+    # (endpoint, context name) of the user's current docker context, or ("", "") if unknown.
+    try:
+        result = subprocess.run(
+            [docker_bin(), "context", "inspect", "--format", "{{.Name}}|{{.Endpoints.docker.Host}}"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except Exception:
+        return "", ""
+    if result.returncode != 0:
+        return "", ""
+    name, _, endpoint = result.stdout.strip().splitlines()[0].partition("|") if result.stdout.strip() else ("", "", "")
+    return endpoint.strip(), name.strip()
+
+
+def socket_candidates(system: str, environ: dict, home: Path) -> list[Path]:
+    if system == "darwin":
+        profile = environ.get("COLIMA_PROFILE", "default")
+        return [
+            home / ".colima" / profile / "docker.sock",
+            home / ".colima" / "default" / "docker.sock",
+            home / ".colima" / "docker.sock",
+            home / ".docker" / "run" / "docker.sock",
+            Path("/var/run/docker.sock"),
+        ]
+    if system == "linux":
+        candidates = []
+        runtime_dir = environ.get("XDG_RUNTIME_DIR")
+        # rootful is the default (also what WSL uses); rootless only when there is no rootful socket
+        candidates.append(Path("/var/run/docker.sock"))
+        if runtime_dir:
+            candidates.append(Path(runtime_dir) / "docker.sock")
+        return candidates
+    return []
+
+
+def resolve_docker_host(environ: dict | None = None, *, system: str | None = None, home: Path | None = None,
+                        context_endpoint=None, exists=None) -> dict:
+    # Pure resolution (injectable for tests). Returns {"host", "source", "context"}; host is ""
+    # when nothing was found.
+    environ = os.environ if environ is None else environ
+    system = (system or platform.system()).lower()
+    home = home or Path.home()
+    exists = exists or (lambda p: Path(p).exists())
+    if environ.get("DOCKER_HOST"):
+        return {"host": environ["DOCKER_HOST"], "source": "env", "context": environ.get("DOCKER_CONTEXT", "")}
+    endpoint, name = (context_endpoint or _context_endpoint)()
+    if endpoint:
+        return {"host": endpoint, "source": "context", "context": name}
+    if system not in ("linux", "darwin"):
+        raise RuntimeError("System is not supported. Please use Mac or Linux.")
+    for sock in socket_candidates(system, environ, home):
+        if exists(sock):
+            return {"host": f"unix://{sock}", "source": "socket", "context": ""}
+    return {"host": "", "source": "none", "context": ""}
+
+
+def docker_backend_name(host: str, context: str = "") -> str:
+    text = f"{host} {context}".lower()
+    if "colima" in text:
+        return "colima"
+    if "desktop" in text or "/.docker/run/" in text:
+        return "docker-desktop"
+    if "orbstack" in text or "rancher" in text or "podman" in text:
+        return "other"
+    if host.startswith("unix:///var/run/docker.sock") or host.startswith("unix:///run/"):
+        return "docker-desktop" if platform.system().lower() == "darwin" else "native"
+    return "other"
+
+
+_docker_resolution: dict = {}
+
+def docker_resolution() -> dict:
+    # What configure_docker_cli_environment() last resolved (for manifest.platform).
+    return dict(_docker_resolution)
+
 
 def configure_docker_cli_environment() -> None:
-    system = platform.system().lower()
+    global _docker_resolution
+    if not _docker_resolution or os.environ.get("DOCKER_HOST") != _docker_resolution.get("host"):
+        resolved = resolve_docker_host()
+        if not resolved["host"]:
+            raise RuntimeError("No Docker socket found. Start Docker (Docker Desktop, Colima, ...) "
+                               "or set the DOCKER_HOST environment variable.")
+        os.environ["DOCKER_HOST"] = resolved["host"]
+        # a context name can't be resolved from the isolated DOCKER_CONFIG, and DOCKER_CONTEXT
+        # would take precedence over DOCKER_HOST -- we already turned it into an endpoint above.
+        os.environ.pop("DOCKER_CONTEXT", None)
+        _docker_resolution = resolved
 
     os.environ.setdefault("DOCKER_CONFIG", str(DEFAULT_RUNS_DIR / "docker-config"))
     docker_config = Path(os.environ["DOCKER_CONFIG"])
@@ -91,37 +177,6 @@ def configure_docker_cli_environment() -> None:
         config_path.write_text('{ "auths": {} }\n')
     # Keep compose/buildx discoverable under the isolated DOCKER_CONFIG (see _link_cli_plugins).
     _link_cli_plugins(docker_config)
-
-    if os.environ.get("DOCKER_HOST") or os.environ.get("DOCKER_CONTEXT"):
-        return
-
-    if system == "linux":
-        runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
-        rootless_socket = Path(runtime_dir) / "docker.sock" if runtime_dir else None
-        if rootless_socket and rootless_socket.exists() and not Path("/var/run/docker.sock").exists():
-            os.environ["DOCKER_HOST"] = f"unix://{rootless_socket}"
-            return
-        if Path("/var/run/docker.sock").exists():# this fixes deploying issuse with wsl and linux because it uses rootfull socket which is the default 
-            os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
-            return
-        raise RuntimeError("No Docker socket found. Please set DOCKER_HOST or DOCKER_CONTEXT environment variable.")
-
-    if system == "darwin":
-        home = Path.home()
-        profile = os.environ.get("COLIMA_PROFILE","default")
-        candidates = [
-            home / ".colima" / profile / "docker.sock",
-            home / ".colima" / "default" / "docker.sock",
-            home / ".colima" / "docker.sock",
-        ]
-
-        socket = next((s for s in candidates if s.exists()), None)
-        if socket:
-            os.environ["DOCKER_HOST"] = f"unix://{socket}"
-            return
-        raise RuntimeError("No Docker socket found. Please set DOCKER_HOST or DOCKER_CONTEXT environment variable.")
-
-    raise RuntimeError("System is not supported. Please use Mac or Linux.")
 
 def run(cmd, *, log_path = None, capture = False, check = True):
     if log_path is not None:

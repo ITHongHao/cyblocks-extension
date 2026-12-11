@@ -1,0 +1,87 @@
+{
+  "name": "Env 1",
+  "hosts": [
+    {
+      "name": "landing",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "target",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    }
+  ],
+  "subnets": [
+    {
+      "name": "A",
+      "cidr": "172.20.0.0/24"
+    }
+  ],
+  "routers": [],
+  "services": [
+    {
+      "name": "ftp",
+      "protocol": "ftp",
+      "port": "21",
+      "version": "vsftpd (anon)"
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "name": "anonymous-ftp-access",
+      "cve": "",
+      "description": "Anonymous FTP read access",
+      "severity": "medium"
+    }
+  ],
+  "misconfigurations": [],
+  "users": [],
+  "files": [
+    {
+      "name": "secret.txt",
+      "path": "/srv/ftp/secret.txt",
+      "sensitivity": "secret",
+      "contents": "flag{single-subnet-ftp}"
+    }
+  ],
+  "connections": [
+    {
+      "from": "A",
+      "to": "landing",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "A",
+      "to": "target",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "ftp",
+      "to": "target",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "anonymous-ftp-access",
+      "to": "ftp",
+      "fromType": "Vulnerability",
+      "toType": "Service",
+      "kind": "vulnerability"
+    },
+    {
+      "from": "secret.txt",
+      "to": "target",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    }
+  ]
+}

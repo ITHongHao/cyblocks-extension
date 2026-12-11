@@ -9,7 +9,9 @@ kinds of canvases:
 
 This README covers installing and running the IDE itself. For a guide to build
 environments and attacker systems once the IDE is open, see
-[`docs/building-attacks-and-environments.md`](docs/building-attacks-and-environments.md).
+[`docs/building-attacks-and-environments.md`](docs/building-attacks-and-environments.md). For generating
+benign-user agents, running experiments with telemetry capture and reading the per-run quality report, see
+[`docs/running-experiments.md`](docs/running-experiments.md).
 
 ## Prerequisites
 
@@ -81,6 +83,9 @@ Notes:
 - If you leave `provider` blank but fill in `baseUrl`, the block assumes `openai-compatible`.
 - `baseUrl` also overrides the root for `anthropic` / `openai` / `google` (e.g. a proxy that
   speaks that provider's native format). Blank means the provider's own API.
+- A key is only sent to a provider's own host, the host of `LLM_BASE_URL`, or a local server, so an
+  imported canvas can't redirect your keys. To use a key with another `baseUrl`, list its host in
+  `LLM_ALLOWED_HOSTS` (comma-separated) in `.env`.
 - Reasoning models that inline `<think>...</think>` (DeepSeek-R1, Qwen3, ...) are fine — the
   thinking is stripped before the reply is parsed.
 - Slow local model? Raise the request timeout (seconds, default 120): `LLM_TIMEOUT=600` in `.env`.
@@ -126,8 +131,17 @@ src/
     library/         service + vulnerability catalogs (JSON recipes + loaders)
     attack/          Attack runtime: block classes, control/data flow engine, mapper
                      that turns the IDE's attacker-canvas JSON into a runnable main.py
-docs/                Guide to modeling environments and attacker systems in the IDE
+    tools/           Tool registry: validated, templated commands for the benign tools
+    benign/          Benign-user personas and the per-user agent-graph generator
+    experiment/      Experiment runs: run directory + manifest, action records, actor jobs,
+                     orchestrator, canaries, headless CLI (python -m backend.experiment.run)
+    telemetry/       Collectors (pcap, docker events, kernel, clock), normalizer, action->process attribution
+    quality/         Per-run quality report (checks A1-A6)
+    platform_probe.py  Reports what the Docker backend supports (kernel, BTF, privileged)
+docs/                Guides: modeling environments and attackers; running experiments
 tests/               Backend tests (stdlib unittest): uv run python -m unittest discover -s tests
-runs/                Generated: build artifacts, deploy logs, the compiled main.py
+                     tests/live/ needs Docker (DOCKER_LIVE=1), some also an LLM (LLM_LIVE=1)
+runs/                Generated: build artifacts, deploy logs, the compiled main.py, and
+                     runs/<project>/experiments/<run_id>/ (one directory per experiment run)
 ```
 

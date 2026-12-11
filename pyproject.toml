@@ -10,3 +10,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/backend"]
+
+[project.optional-dependencies]
+eval = ["scikit-learn", "numpy"]

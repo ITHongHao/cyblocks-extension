@@ -40,8 +40,11 @@ def resolve(block, label, by_id, edges):                # which blcok gets run n
 # blocks will call the resolve function and pass in the label they want to run next so the decision making is inside the block this is just the function the call to pass control 
 
 # Run uses control queue and data stack to run the blocks until control queue is empty
-def run(blocks_list, control_queue, data_stack, edges, data_edges=None):#now also works with data edges becsue we need it between chocie and agenta and choce and actiosn 
+def run(blocks_list, control_queue, data_stack, edges, data_edges=None, step_cap=None):#now also works with data edges becsue we need it between chocie and agenta and choce and actiosn 
     control_queue.all_blocks = blocks_list
+    if step_cap is None:                       # run property: CYBLOCKS_STEP_CAP, default 80
+        from backend.experiment.context import step_cap as _env_step_cap
+        step_cap = _env_step_cap()
     #we need to seed the queue with the start block so we can start the attack
     if data_edges:
         _wire_text_mode(blocks_list, data_edges)#If data edges were passed (text format ) tehnwire up the object references before the loop starts
@@ -54,8 +57,8 @@ def run(blocks_list, control_queue, data_stack, edges, data_edges=None):#now als
     steps = 0
     while not control_queue.empty():                           #while there is some blcok on the queue we keep looping but in the future we can just check if we reached the stop blcok 
         steps += 1
-        if steps > 80:
-            print("[runtime] step cap reached (80) — stopping to avoid infinite loop")#to avoid infinite loops if the user did not include a stop block or the goal was never reached 
+        if steps > step_cap:
+            print(f"[runtime] step cap reached ({step_cap}) — stopping to avoid infinite loop")#to avoid infinite loops if the user did not include a stop block or the goal was never reached 
             break
         block = control_queue.pop()              # take who holds control
         block.run(data_stack)                           # the start block will run 

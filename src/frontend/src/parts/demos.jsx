@@ -434,3 +434,71 @@ export const demoPentestGptAttack = ({ attackerBlockStyles, attackerBlockPropert
 
   return { nodes: demoNodes, edges: demoEdges };
 };
+// Office (benign) demo: the env of tests/fixtures/envs/benign_demo.json. Exporting it as
+// env JSON from a tab named "Office Demo" reproduces that fixture (same names, order and values), and
+// the project is office-demo. Hosts are in IP order (.10 .. .14). Demo credentials, deliberately non-secret.
+export const demoOfficeBenign = ({ makeLabel }) => {
+  const n = (id, type, x, y, properties) =>
+    ({ id, type, position: { x, y }, data: { label: makeLabel(type, properties.name), blockType: type, properties } });
+  const host = (id, name, x) => n(id, "Host", x, 220, { name, image: "ubuntu:22.04", RAM: "512m", disk: "1g" });
+  const page = (title, body) => `<html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
+
+  const demoNodes = [
+    host("host-ws1", "workstation-1", 80),
+    host("host-ws2", "workstation-2", 300),
+    host("host-intranet", "intranet", 520),
+    host("host-fileserver", "fileserver", 740),
+    host("host-db", "db", 960),
+    n("subnet-office", "Subnet", 520, 40, { name: "office", CIDR: "172.30.0.0/24" }),
+    n("svc-usertools", "Service", 190, 400, { name: "user-tools", protocol: "", port: "", version: "client tools" }),
+    n("svc-intranet", "Service", 520, 400, { name: "intranet-web", protocol: "http", port: "80", version: "nginx" }),
+    n("svc-ssh", "Service", 700, 400, { name: "openssh-server", protocol: "ssh", port: "22", version: "OpenSSH" }),
+    n("svc-ftp", "Service", 860, 400, { name: "ftp", protocol: "ftp", port: "21", version: "vsftpd (anon)" }),
+    n("svc-db", "Service", 1020, 400, { name: "company-db", protocol: "tcp", port: "3306", version: "MariaDB" }),
+    n("vuln-ftp", "Vulnerability", 860, 540, { name: "anonymous-ftp-access", CVE: "", Description: "Anonymous FTP read access", severity: "medium" }),
+    n("user-alice", "User", 80, 700, { name: "alice", password: "alice-Pass1", privilege_level: "user" }),
+    n("user-bob", "User", 300, 700, { name: "bob", password: "bob-Pass1", privilege_level: "user" }),
+    n("user-carol", "User", 520, 700, { name: "carol", password: "carol-Pass1", privilege_level: "admin" }),
+    n("file-notes", "File", -120, 400, { name: "notes.txt", path: "/home/alice/notes.txt", sensitivity: "internal", contents: "todo: quarterly report" }),
+    n("file-index", "File", 380, 560, { name: "index.html", path: "/var/www/html/index.html", sensitivity: "internal",
+      contents: page("Office Intranet", '<ul><li><a href="/policies.html">Policies</a></li><li><a href="/reports/q3.html">Q3 report</a></li></ul>') }),
+    n("file-policies", "File", 520, 560, { name: "policies.html", path: "/var/www/html/policies.html", sensitivity: "internal",
+      contents: page("Policies", "<p>Lock your screen. Rotate passwords every 90 days. File expenses by the 5th.</p>") }),
+    n("file-q3", "File", 660, 560, { name: "q3.html", path: "/var/www/html/reports/q3.html", sensitivity: "internal",
+      contents: page("Q3 report", "<p>Revenue up 4% quarter over quarter. Hardware spend on budget.</p>") }),
+    n("file-secret", "File", 1100, 540, { name: "secret.txt", path: "/srv/ftp/secret.txt", sensitivity: "secret", contents: "flag{office-ftp}" }),
+    n("file-budget", "File", 1100, 680, { name: "budget.csv", path: "/srv/share/budget.csv", sensitivity: "internal",
+      contents: "dept,quarter,budget,spent\nengineering,Q3,120000,98000\nfinance,Q3,40000,37500\nit,Q3,65000,61200\nsales,Q3,80000,84100\nsupport,Q3,30000,22400" }),
+  ];
+  const e = (id, source, target, kind, handles) => ({ id, source, target, ...handles, data: { kind } });
+  const toHost = (handle) => ({ targetHandle: handle });
+  const demoEdges = [   // same order as the fixture's connections
+    e("o-ws1", "subnet-office", "host-ws1", "topology", toHost("host-subnet")),
+    e("o-ws2", "subnet-office", "host-ws2", "topology", toHost("host-subnet")),
+    e("o-intranet", "subnet-office", "host-intranet", "topology", toHost("host-subnet")),
+    e("o-fileserver", "subnet-office", "host-fileserver", "topology", toHost("host-subnet")),
+    e("o-db", "subnet-office", "host-db", "topology", toHost("host-subnet")),
+    e("ut-ws1", "svc-usertools", "host-ws1", "service", toHost("host-service")),
+    e("ut-ws2", "svc-usertools", "host-ws2", "service", toHost("host-service")),
+    e("web-intranet", "svc-intranet", "host-intranet", "service", toHost("host-service")),
+    e("ssh-fileserver", "svc-ssh", "host-fileserver", "service", toHost("host-service")),
+    e("ftp-fileserver", "svc-ftp", "host-fileserver", "service", toHost("host-service")),
+    e("vuln-ftp-svc", "vuln-ftp", "svc-ftp", "vulnerability", { sourceHandle: "s-top", targetHandle: "t-bottom" }),
+    e("db-db", "svc-db", "host-db", "service", toHost("host-service")),
+    e("alice-ws1", "user-alice", "host-ws1", "account", toHost("host-user")),
+    e("bob-ws1", "user-bob", "host-ws1", "account", toHost("host-user")),
+    e("carol-ws2", "user-carol", "host-ws2", "account", toHost("host-user")),
+    e("alice-fs", "user-alice", "host-fileserver", "account", toHost("host-user")),
+    e("bob-fs", "user-bob", "host-fileserver", "account", toHost("host-user")),
+    e("carol-fs", "user-carol", "host-fileserver", "account", toHost("host-user")),
+    e("alice-db", "user-alice", "host-db", "account", toHost("host-user")),
+    e("bob-db", "user-bob", "host-db", "account", toHost("host-user")),
+    e("notes-ws1", "file-notes", "host-ws1", "storage", toHost("host-file")),
+    e("index-intranet", "file-index", "host-intranet", "storage", toHost("host-file")),
+    e("policies-intranet", "file-policies", "host-intranet", "storage", toHost("host-file")),
+    e("q3-intranet", "file-q3", "host-intranet", "storage", toHost("host-file")),
+    e("secret-fs", "file-secret", "host-fileserver", "storage", toHost("host-file")),
+    e("budget-fs", "file-budget", "host-fileserver", "storage", toHost("host-file")),
+  ];
+  return { nodes: demoNodes, edges: demoEdges };
+};

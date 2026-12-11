@@ -1,0 +1,197 @@
+{
+  "name": "Env 1",
+  "hosts": [
+    {
+      "name": "dmz-host",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "app-server",
+      "image": "tomcat:8-jre8",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "worker",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "file-host",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    },
+    {
+      "name": "db-server",
+      "image": "ubuntu:22.04",
+      "ram": "512m",
+      "disk": "1g"
+    }
+  ],
+  "subnets": [
+    {
+      "name": "A",
+      "cidr": "172.20.0.0/24"
+    },
+    {
+      "name": "B",
+      "cidr": "172.21.0.0/24"
+    },
+    {
+      "name": "C",
+      "cidr": "172.22.0.0/24"
+    }
+  ],
+  "routers": [
+    {
+      "name": "router-1",
+      "image": "frrouting/frr:latest"
+    },
+    {
+      "name": "router-2",
+      "image": "frrouting/frr:latest"
+    }
+  ],
+  "services": [
+    {
+      "name": "struts2",
+      "protocol": "tcp",
+      "port": "8080",
+      "version": "2.3.30"
+    },
+    {
+      "name": "openssh-server",
+      "protocol": "tcp",
+      "port": "22",
+      "version": "8.9"
+    }
+  ],
+  "vulnerabilities": [
+    {
+      "name": "apache-struts-cve-2017-5638",
+      "cve": "CVE-2017-5638",
+      "description": "Struts2 RCE",
+      "severity": "Critical"
+    },
+    {
+      "name": "weak-ssh-credentials",
+      "cve": "",
+      "description": "Weak/reused root SSH password",
+      "severity": "High"
+    }
+  ],
+  "misconfigurations": [],
+  "users": [],
+  "files": [
+    {
+      "name": "Marko.txt",
+      "path": "/root/Marko.txt",
+      "sensitivity": "very secret",
+      "contents": "flag{demo-secret}"
+    }
+  ],
+  "connections": [
+    {
+      "from": "A",
+      "to": "dmz-host",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "B",
+      "to": "app-server",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "B",
+      "to": "worker",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "C",
+      "to": "file-host",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "C",
+      "to": "db-server",
+      "fromType": "Subnet",
+      "toType": "Host",
+      "kind": "topology"
+    },
+    {
+      "from": "router-1",
+      "to": "A",
+      "fromType": "Router",
+      "toType": "Subnet",
+      "kind": "topology"
+    },
+    {
+      "from": "router-1",
+      "to": "B",
+      "fromType": "Router",
+      "toType": "Subnet",
+      "kind": "topology"
+    },
+    {
+      "from": "router-2",
+      "to": "B",
+      "fromType": "Router",
+      "toType": "Subnet",
+      "kind": "topology"
+    },
+    {
+      "from": "router-2",
+      "to": "C",
+      "fromType": "Router",
+      "toType": "Subnet",
+      "kind": "topology"
+    },
+    {
+      "from": "struts2",
+      "to": "app-server",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "apache-struts-cve-2017-5638",
+      "to": "struts2",
+      "fromType": "Vulnerability",
+      "toType": "Service",
+      "kind": "vulnerability"
+    },
+    {
+      "from": "openssh-server",
+      "to": "file-host",
+      "fromType": "Service",
+      "toType": "Host",
+      "kind": "service"
+    },
+    {
+      "from": "weak-ssh-credentials",
+      "to": "openssh-server",
+      "fromType": "Vulnerability",
+      "toType": "Service",
+      "kind": "vulnerability"
+    },
+    {
+      "from": "Marko.txt",
+      "to": "file-host",
+      "fromType": "File",
+      "toType": "Host",
+      "kind": "storage"
+    }
+  ]
+}

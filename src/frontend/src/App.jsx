@@ -7,7 +7,11 @@ import HostNode from './parts/HostNode';
 import AllNodes from './parts/AllNodes';
 import AttackerNode from './parts/AttackerNode'
 import { ENV_STYLES } from './parts/blockTheme';
-import { demoThreeSubnet, demoSingleSubnet, demoSixHost, demoMiniIncalmoAttack, demoPentestGptAttack } from './parts/demos';
+import { demoThreeSubnet, demoSingleSubnet, demoSixHost, demoMiniIncalmoAttack, demoPentestGptAttack, demoOfficeBenign } from './parts/demos';
+import { buildEnvFrom as envJsonFrom, buildAttackFrom, exportCanvas, parseImport, canvasFromEnv, canvasFromAttack, hydrateAgentNodes } from './parts/importExport';
+import { ToolSelect, HostField, UserField, ScriptFields } from './parts/AgentFields';
+import RunExperiment from './parts/RunExperiment';
+import GenerateBenign from './parts/GenerateBenign';
 
 //Buidling a simple UI for the app, with a tapbar, sidebar and main canves
 //This is just a placeholder for now, we will add more functionality later
@@ -33,8 +37,8 @@ const attackerBlockProperties = {
   LLM:       { name: "", provider: "", model: "", apiKey: "", baseUrl: "" },
   DataFile:  { name: "", format: "" },
   Parameter: { role: "", instruction: "" },
-  Action:    { tool: "" },
-  Executor:  { container: "" },
+  Action:    { tool: "", user: "" },
+  Executor:  { container: "", host: "", user: "" },
 };
 const attackerBlockStyles = {
  Start:    { accentColor: "#1e3a2f", textColor: "#5dffb0", icon: "▶",  category: "control" },
@@ -109,6 +113,10 @@ const [expLines, setExpLines] = useState([]);
 const [expJobId, setExpJobId] = useState(null);        // current running attack's job id, so review buttons know where to post
 const [awaitingInput, setAwaitingInput] = useState(false); // true when a Human(Reviewer) block is waiting on continue/override/suggest
 const [reviewNote, setReviewNote] = useState("");           // free text typed for an override/suggest decision
+const [runOpen, setRunOpen] = useState(false);              // Run Experiment v2 (multi-actor) modal; the modal above is the classic single-attack run
+const [genEnvId, setGenEnvId] = useState(null);             // env tab "Generate benign users" is open for
+const [hostEnvId, setHostEnvId] = useState("");             // env tab the inspector takes host/user names from
+const [flow, setFlow] = useState(null);                     // React Flow instance (viewport for Export/Import Canvas)
 
 //filling in our service and vulnaribilities catalog from our backend on the first laod 
 useEffect(() => {
@@ -127,7 +135,7 @@ useEffect(() => {
 //anything inside the return is what we will render on the page
 const newFile = (type) => {
   const count = files.filter((f) => f.type === type).length + 1;
-  const name = (type === "environment" ? "Env " : "Attacker ") + count;
+  const name = (type === "environment" ? "Env " : "Agent ") + count;   // "attacker" tabs are shown as Agent tabs
   const file = { id: crypto.randomUUID(), name, type, nodes: [], edges: [] };
   setFiles((current) => [...current, file]);
   setActiveId(file.id);
@@ -260,7 +268,6 @@ const onNodeDragStop = (_e, node) => {
       //2)adapt the width and hight of the choice cardle to wrap around the agent dimensione 
       //3)set the new parent ID for the agent to teh choice blcok we attached to 
       if (best) {
-        const { c } = best;
         return { ...n, parentId: best.choice.id,
                  data: { ...n.data, parentId: best.choice.id },
                  position: { x: 92, y: 16 } };   // flush at right, 12px down for the top arm
@@ -335,79 +342,14 @@ const makeLabel = (blockType, idValue) => {
   return idValue ? `${icon} ${blockType}: ${idValue}` : `${icon} ${blockType}`;
 };
 
-//node object look up using id 
+//node object look up using id
 const findNode = (id) => nodes.find((n) => n.id === id);
-//finding the name of node look up 
-const idName = (node) => node.data.properties?.name;
 
 
-//Compile the current canves file of teh environment into a JSON file that can be used in the backend to be turned into docker files 
-const buildEnvFrom = (file) => {
-  const fnodes = file.nodes, fedges = file.edges;//normal look up for nodes in our active file (active tap)
-  const findN = (id) => fnodes.find((n) => n.id === id);//use the files passed in not teh active tap(thsi is used when we run an experiment)
-  const env = { name: file.name, hosts: [], subnets: [], routers: [],//our json will hvae all these sectiosn as a flat lsit of nodes 
-    services: [], vulnerabilities: [], misconfigurations: [], users: [], files: [], connections: [] };
-  for (const node of fnodes) {
-    const p = node.data.properties || {};
-    switch (node.data.blockType) {
-      case "Host":            env.hosts.push({ name: p.name, image: p.image, ram: p.RAM, disk: p.disk }); break;
-      case "Subnet":          env.subnets.push({ name: p.name, cidr: p.CIDR }); break;
-      case "Router":          env.routers.push({ name: p.name, image: p.image }); break;
-      case "Service":         env.services.push({ name: p.name, protocol: p.protocol, port: p.port, version: p.version }); break;
-      case "Vulnerability":   env.vulnerabilities.push({ name: p.name, cve: p.CVE, description: p.Description, severity: p.severity }); break;
-      case "Misconfiguration":env.misconfigurations.push({ name: p.name, description: p.Description }); break;
-      case "User":            env.users.push({ name: p.name, privilege_level: p.privilege_level, password: p.password }); break;
-      case "File":            env.files.push({ name: p.name, path: p.path, sensitivity: p.sensitivity, contents: p.contents }); break;
-    }
-  }
-  //also need to recored the edges between our blocks 
-  for (const edge of fedges) {
-    const source = findN(edge.source), target = findN(edge.target);
-    if (!source || !target) continue;
-    const fromType = source.data.blockType, toType = target.data.blockType;
-    env.connections.push({ from: idName(source), to: idName(target), fromType, toType,
-      kind: edge.data?.kind || connectionKind(fromType, toType).type });
-  }
-  return env;//return the neasted list back 
-};
+//Compile a canvas into the flat environment JSON / the agent graph JSON (the builders live in
+//parts/importExport.js so the experiment payloads and imports reuse them)
+const buildEnvFrom = (file) => envJsonFrom(file, (from, to) => connectionKind(from, to).type);
 const buildEnv = () => buildEnvFrom(activeFile);
-
-// Compile the attacker canvas into the agreed contract JSON.
-// Three outputs we need: blocks (id/name/propertise), control_connections (labeled), data_connections (read/write)
-// all these outputs will be used in our python mapper in the backend)
-const buildAttackFrom = (file) => {
-  const fnodes = file.nodes, fedges = file.edges;//normal look up for nodes in our active file (active tap)
-  const findN = (id) => fnodes.find((n) => n.id === id);//use the files passed in not the active tap(this is used when we run an experiment)
-  const startNode = fnodes.find((n) => n.data.blockType === "Start");
-  const blocks_on_canvas = fnodes.map((node) => ({
-    id: node.id, name: node.data.blockType, properties: { ...(node.data.properties || {}) } }));
-  const control_connections = [], data_connections = [];
-  const branchTypes = ["Choice"];
-  for (const edge of fedges) {
-    const sh = edge.sourceHandle || "";
-    const source = findN(edge.source), target = findN(edge.target);
-    if (!source || !target) continue;
-    if (sh.startsWith("cf")) {
-      const label = sh.startsWith("cf-out-") ? sh.slice("cf-out-".length) : "next";
-      const conn = { from: edge.source, to: edge.target, label };
-      if (branchTypes.includes(source.data.blockType)) conn.backend_decides = true;
-      control_connections.push(conn);
-    } else {
-      const dataBlocks = ["DataFile", "Parameter"];
-      data_connections.push({ from: edge.source, to: edge.target,
-        access: dataBlocks.includes(source.data.blockType) ? "read" : "write" });
-    }
-  }
-  // Cradle attachments carry no edge but the parent/child connection is the same Choice->agent data wiring (we give it the same edge contract)
-  for (const node of fnodes) {
-    if (!node.parentId) continue;
-    const parent = findN(node.parentId);
-    if (parent?.data.blockType === "Choice")
-      data_connections.push({ from: parent.id, to: node.id, access: "write" });
-  }
-  return { name: file.name, start: startNode ? startNode.id : null,
-    blocks_on_canvas, control_connections, data_connections };
-};
 const buildAttack = () => buildAttackFrom(activeFile);
 
 const exportAttack = () => downloadJSON(`${activeFile.name}-attack.json`, buildAttack());
@@ -422,6 +364,56 @@ const downloadJSON = (filename, data0bj) => {
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+};
+//Export Canvas: the whole tab (nodes, edges, positions, viewport) -- the lossless format Import reads back
+const exportCanvasFile = () => downloadJSON(`${activeFile.name}-canvas.json`, exportCanvas(activeFile, flow?.getViewport()));
+
+//open a new tab, or overwrite the tab `replaceId` in place; returns the tab id
+const openTab = (tab, replaceId = null) => {
+  const file = { ...tab, id: replaceId ?? crypto.randomUUID() };
+  setFiles((current) => replaceId ? current.map((f) => (f.id === replaceId ? file : f)) : [...current, file]);
+  return file.id;
+};
+//Import…: a *-canvas.json reopens the tab exactly; *-env.json / *-attack.json are laid out fresh
+const importFile = async (event) => {
+  const picked = event.target.files?.[0];
+  event.target.value = "";            // picking the same file again still fires onChange
+  if (!picked) return;
+  try {
+    const parsed = parseImport(await picked.text());
+    if (parsed.kind === "canvas") {
+      setActiveId(openTab(parsed.file));
+      if (parsed.viewport) flow?.setViewport(parsed.viewport);
+    } else if (parsed.kind === "env") {
+      setActiveId(openTab({ name: parsed.env.name || picked.name.replace(/-env\.json$|\.json$/, ""), type: "environment",
+        ...canvasFromEnv(parsed.env, makeLabel) }));
+    } else {
+      const { nodes: n, edges: e } = canvasFromAttack(parsed.attack);
+      setActiveId(openTab({ name: parsed.attack.name || picked.name.replace(/-attack\.json$|\.json$/, ""), type: "attacker",
+        nodes: hydrateAgentNodes(n, attackerBlockStyles), edges: e }));
+    }
+  } catch (e) {
+    alert(`Import failed: ${e.message}`);
+  }
+};
+//Generate benign users result: one Agent tab per graph (named after its actor id); with a workstation
+//added, the env tab is replaced by the returned env (blocks that already existed keep their place)
+const openGeneratedGraphs = (res, envChanged) => {
+  const envTab = files.find((f) => f.id === genEnvId);
+  if (envChanged && envTab) {
+    const canvas = canvasFromEnv(res.env, makeLabel, envTab.nodes);
+    setFiles((current) => current.map((f) => (f.id === envTab.id ? { ...f, ...canvas } : f)));
+  }
+  let first = null;
+  for (const g of res.graphs) {   // regenerating refreshes the agent tab of the same name instead of adding one
+    const same = files.find((f) => f.type === "attacker" && f.name === g.actor_id);
+    const id = openTab({ name: g.actor_id, type: "attacker", generator: g.attack.generator,
+      nodes: hydrateAgentNodes(g.canvas.nodes, attackerBlockStyles), edges: g.canvas.edges }, same?.id);
+    first ??= id;
+  }
+  setGenEnvId(null);
+  if (first) setActiveId(first);
+  else alert("No benign users were generated (no User blocks with a workstation).");
 };
 
 
@@ -538,7 +530,7 @@ const compileAttack = async () => {
       body: JSON.stringify(attack),
     });
     const data = await res.json();
-    if (!res.ok) { alert("Compile failed: " + (data.error || res.status)); console.error(data.traceback); return; }
+    if (!res.ok) { alert("Compile failed: " + (data.error || res.status)); console.error(data.error); return; }
     const blob = new Blob([data.main_py], { type: "text/x-python" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -564,7 +556,7 @@ const runEnvironment = async () => {
     const data = await res.json();//the respons we get back from the backend 
     if (!res.ok) {
       alert("Deploying failed: " + (data.error || res.status));
-      console.error(data.traceback);
+      console.error(data.error);
       return;
     }
     alert("Deployed: " + data.project);
@@ -654,7 +646,7 @@ const endExperiment = async () => {
     const data = await res.json();
     if (!res.ok) {
       alert("End experiment failed: " + (data.error || res.status));
-      console.error(data.traceback);
+      console.error(data.error);
       return;
     }
     alert("Experiment ended (stack down, docker backend stopped).");
@@ -708,7 +700,30 @@ const loadDemoSingleSubnet = () => applyDemo(demoSingleSubnet({ makeLabel }));
 const loadDemoSixHost      = () => applyDemo(demoSixHost({ makeLabel }));
 const loadDemoAttack       = () => applyDemo(demoMiniIncalmoAttack({ attackerBlockStyles, attackerBlockProperties, AGENT_CF, toggleCfOut }));
 const loadDemoPentestGpt   = () => applyDemo(demoPentestGptAttack({ attackerBlockStyles, attackerBlockProperties, AGENT_CF, toggleCfOut }));
+//the office demo opens its own env tab: the tab name "Office Demo" is the project name (office-demo)
+const loadDemoOffice = () => {
+  const same = files.find((f) => f.type === "environment" && f.name === "Office Demo");
+  setActiveId(openTab({ name: "Office Demo", type: "environment", ...demoOfficeBenign({ makeLabel }) }, same?.id));
+};
 
+
+//Inspector: every property the block type defines plus any extra ones the node carries (generated
+//and imported graphs); Human Script-mode keys are shown by ScriptFields instead
+const SCRIPT_KEYS = ["steps", "seed", "jitter_s", "repeat"];
+const inspectorKeys = (node) => {
+  const bt = node.data.blockType;
+  const defaults = (isAttackerFile ? attackerBlockProperties : blockProperties)[bt] || {};
+  const keys = [...new Set([...Object.keys(defaults), ...Object.keys(node.data.properties || {})])];
+  return bt === "Human" ? keys.filter((k) => !SCRIPT_KEYS.includes(k)) : keys;
+};
+const envTabs = files.filter((f) => f.type === "environment");
+//agent blocks get the cf-out toggle at render time: a handler stored in node data would keep the
+//activeId of the render that created it (wrong for tabs opened by Import or Generate benign users)
+const flowNodes = isAttackerFile
+  ? nodes.map((n) => (n.data.enabledCfOut ? { ...n, data: { ...n.data, onToggleCfOut: toggleCfOut } } : n))
+  : nodes;
+const hostEnvTab = envTabs.find((f) => f.id === hostEnvId)
+  ?? envTabs.find((f) => f.nodes.some((n) => n.data.blockType === "Host")) ?? envTabs[0];
 
 //The start of the app 
 return ( 
@@ -741,11 +756,10 @@ return (
       <button onClick={deleteSelectedNode}>
   Delete block
       </button>
-{Object.keys(selectedNode.data.properties || {}).map((key) => {
+{inspectorKeys(selectedNode).map((key) => {
   const dropdownOptions = {
-    role: ["Reasoning", "Generation", "Parsing", "ReasonAct"],
-    mode: ["Editor", "Reviewer", "Executor"],
-    tool: ["nmap", "curl", "nc", "hydra", "ssh", "sshpass", "mysql"],
+    role: ["Reasoning", "Generation", "Parsing", "ReasonAct", "BenignUser", "Developer", "Analyst", "Admin"],
+    mode: ["Editor", "Reviewer", "Executor", "Script"],
     format: ["ptt", "text"],
     provider: ["anthropic", "openai", "google", "openai-compatible"],
   };
@@ -783,6 +797,13 @@ return (
       {(() => {
         
         const bt = selectedNode.data.blockType;
+        const value = selectedNode.data.properties[key];
+        const setValue = (v) => updateNodeProperty(selectedNode.id, key, v);
+        if (bt === "Action" && key === "tool") return <ToolSelect value={value} onChange={setValue} />;
+        if (bt === "Executor" && key === "host")
+          return <HostField value={value} envTabs={envTabs} envTab={hostEnvTab} onEnvTab={setHostEnvId} onChange={setValue} />;
+        if ((bt === "Executor" || bt === "Action") && key === "user")
+          return <UserField value={value} envTab={hostEnvTab} listId={`users-${selectedNode.id}`} onChange={setValue} />;
         const catalog = (bt === "Service" && key === "name") ? serviceCatalog
                       : (bt === "Vulnerability" && key === "name") ? vulnCatalog
                       : null;
@@ -831,19 +852,23 @@ return (
           );
         }
         return dropdownOptions[key] ? (
-          <select value={selectedNode.data.properties[key]}
+          <select value={value ?? ""}
             onChange={(e) => updateNodeProperty(selectedNode.id, key, e.target.value)}>
             <option value="">-- choose {key} --</option>
             {dropdownOptions[key].map((opt) => <option key={opt} value={opt}>{opt}</option>)}
           </select>
         ) : (
-          <input value={selectedNode.data.properties[key]}
+          <input value={value ?? ""}
             onChange={(e) => updateNodeProperty(selectedNode.id, key, e.target.value)} />
         );
       })()}
     </div>
   );
 })}
+{selectedNode.data.blockType === "Human" && selectedNode.data.properties?.mode === "Script" && (
+  <ScriptFields properties={selectedNode.data.properties}
+    onChange={(key, v) => updateNodeProperty(selectedNode.id, key, v)} />
+)}
     </div>
   </div>
 )}
@@ -891,7 +916,7 @@ return (
       ×
     </button>
 
-    <h3 style={{ marginTop: 0 }}>Run Experiment</h3>
+    <h3 style={{ marginTop: 0 }}>Run Attack (classic)</h3>
 
     <div>
       <label>Environment </label>
@@ -903,7 +928,7 @@ return (
     </div>
 
     <div>
-      <label>Attacker </label>
+      <label>Attacker agent </label>
       <select value={expAtkId} onChange={(e) => setExpAtkId(e.target.value)}>
         <option value="">-- choose --</option>
         {files.filter((f) => f.type === "attacker").map((f) =>
@@ -949,6 +974,12 @@ return (
     </pre>
   </div>
 )}
+<RunExperiment open={runOpen} onClose={() => setRunOpen(false)} files={files} post={post}
+  kindOf={(from, to) => connectionKind(from, to).type} />
+{genEnvId && files.some((f) => f.id === genEnvId) && (
+  <GenerateBenign envFile={files.find((f) => f.id === genEnvId)} buildEnv={buildEnvFrom} post={post}
+    onClose={() => setGenEnvId(null)} onGenerated={openGeneratedGraphs} />
+)}
 {/*tucked all of our buttons under orgnized dropdown menues on the tapbar */}
     <div className="Tapbar">
       {/* File */}
@@ -958,7 +989,11 @@ return (
         {openMenu === "file" && (
           <div className="Menu">
             <button onClick={() => newFile("environment")}>New Environment</button>
-            <button onClick={() => newFile("attacker")}>New Attacker</button>
+            <button onClick={() => newFile("attacker")}>New Agent</button>
+            <label className="MenuItem">Import…
+              <input type="file" accept=".json,application/json" hidden
+                onChange={(e) => { importFile(e); setOpenMenu(null); }} />
+            </label>
           </div>
         )}
       </div>
@@ -969,6 +1004,11 @@ return (
           <div className="Menu">
             <button onClick={() => { runEnvironment(); setOpenMenu(null); }}>Deploy Environment</button>
             <button onClick={() => { endExperiment(); setOpenMenu(null); }}>End Environment</button>
+            <button onClick={() => {
+              setOpenMenu(null);
+              if (activeFile?.type === "environment") setGenEnvId(activeFile.id);
+              else alert("Open the environment tab to generate benign users for.");
+            }}>Generate benign users…</button>
           </div>
         )}
       </div>
@@ -980,6 +1020,7 @@ return (
           <div className="Menu">
             <button onClick={() => { runAttacker(); setOpenMenu(null); }}>Deploy Attacker</button>
             <button onClick={() => { quitAttacker(); setOpenMenu(null); }}>Quit Attacker</button>
+            <button onClick={() => { setExpOpen(true); setOpenMenu(null); }}>Run Attack (classic)…</button>
           </div>
         )}
       </div>
@@ -990,7 +1031,8 @@ return (
         {openMenu === "export" && (
           <div className="Menu">
             <button onClick={() => { exportEnv(); setOpenMenu(null); }}>Export Environment</button>
-            {isAttackerFile && <button onClick={() => { exportAttack(); setOpenMenu(null); }}>Export Attack</button>}
+            {isAttackerFile && <button onClick={() => { exportAttack(); setOpenMenu(null); }}>Export Agent Graph</button>}
+            {activeFile && <button onClick={() => { exportCanvasFile(); setOpenMenu(null); }}>Export Canvas</button>}
           </div>
         )}
       </div>
@@ -1015,12 +1057,13 @@ return (
             <button onClick={() => { loadDemoSixHost(); setOpenMenu(null); }}>Load 6-Host Demo</button>
             <button onClick={() => { loadDemoAttack(); setOpenMenu(null); }}>Load mini-incalmo Attack </button>
             <button onClick={() => { loadDemoPentestGpt(); setOpenMenu(null); }}>Load PentestGPT Attack</button>
+            <button onClick={() => { loadDemoOffice(); setOpenMenu(null); }}>Load Office (benign) Demo</button>
 
           </div>
         )}
       </div>
       {/* keept teh run and clear outside the menu to amke it eaiser to find them */}
-      <button className="Primary" onClick={() => setExpOpen(true)}>▶ Run Experiment</button>
+      <button className="Primary" onClick={() => setRunOpen(true)}>▶ Run Experiment</button>
       <button className="Danger" onClick={() => setActiveNodes(() => [])}>Clear canvas</button>
     </div>
 
@@ -1056,7 +1099,8 @@ return (
         </div>
         <div className="Canvas">
         {/*This part is mostly repsosnable for the drag and drop functionality on canves with React Flow*/}
-        <ReactFlow nodes={nodes}  
+        <ReactFlow nodes={flowNodes}
+        onInit={setFlow}
         onNodesChange={(changes) => setActiveNodes((nds) => snapCradlesToMeasured(changes, applyNodeChanges(changes, nds)))}
         edges={edges.map(styleEdge)}
         nodeTypes={{Host: HostNode,

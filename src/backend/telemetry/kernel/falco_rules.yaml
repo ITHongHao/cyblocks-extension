@@ -1,0 +1,83 @@
+# CyBlocks telemetry rules for Falco (modern eBPF). These are NOT detections: every rule simply
+# records one kind of system event from inside containers, with a fixed field set, so a run has
+# process, file and network telemetry to label. Loaded INSTEAD of Falco's default ruleset.
+# Field order in `output` is irrelevant: the normalizer reads the JSON `output_fields`.
+
+# The manager replaces the id list below with the run's own containers (12-char ids), so nothing
+# from unrelated containers on the same Docker host is ever captured.
+- list: cy_container_ids
+  items: [__CY_CONTAINER_IDS__]
+
+- macro: cy_container
+  condition: (container.id in (cy_container_ids))
+
+- rule: cyblocks_process_exec
+  desc: every successful program execution inside a container
+  condition: evt.type in (execve, execveat) and evt.failed = false and cy_container
+  output: >-
+    cy=process_exec t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name cmdline=%proc.cmdline pname=%proc.pname
+    pcmdline=%proc.pcmdline sid=%proc.sid
+  priority: INFO
+  tags: [cyblocks]
+
+- rule: cyblocks_process_exit
+  desc: every process exit inside a container
+  condition: evt.type = procexit and cy_container
+  output: >-
+    cy=process_exit t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name
+  priority: INFO
+  tags: [cyblocks]
+
+- rule: cyblocks_file_write
+  desc: every file opened for writing inside a container
+  condition: evt.type in (open, openat, openat2, creat) and evt.is_open_write = true and fd.typechar = f and evt.failed = false and cy_container
+  output: >-
+    cy=file_write t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name path=%fd.name
+  priority: INFO
+  tags: [cyblocks]
+
+- rule: cyblocks_file_open
+  desc: every file opened read-only inside a container (outside /proc, /sys, /dev and shared libraries)
+  condition: >-
+    evt.type in (open, openat, openat2) and evt.is_open_write = false and fd.typechar = f and evt.failed = false
+    and cy_container
+    and not fd.name startswith /proc/ and not fd.name startswith /sys/ and not fd.name startswith /dev/
+    and not fd.name startswith /lib/ and not fd.name startswith /usr/lib/ and not fd.name startswith /etc/ld.so
+  output: >-
+    cy=file_open t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name path=%fd.name
+  priority: INFO
+  tags: [cyblocks]
+
+- rule: cyblocks_file_unlink
+  desc: every file removal or rename inside a container
+  condition: evt.type in (unlink, unlinkat, rename, renameat, renameat2) and evt.failed = false and cy_container
+  output: >-
+    cy=file_unlink t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name path=%evt.arg.name syscall=%evt.type
+    oldpath=%evt.arg.oldpath newpath=%evt.arg.newpath
+  priority: INFO
+  tags: [cyblocks]
+
+- rule: cyblocks_net_connect
+  desc: every outbound IPv4/IPv6 connection attempt from a container
+  condition: evt.type = connect and fd.type in (ipv4, ipv6) and cy_container
+  output: >-
+    cy=net_connect t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name proto=%fd.l4proto
+    cip=%fd.cip cport=%fd.cport sip=%fd.sip sport=%fd.sport res=%evt.res args=%evt.args
+  priority: INFO
+  tags: [cyblocks]
+
+- rule: cyblocks_net_accept
+  desc: every inbound connection accepted inside a container
+  condition: evt.type in (accept, accept4) and fd.type in (ipv4, ipv6) and evt.failed = false and cy_container
+  output: >-
+    cy=net_accept t=%evt.rawtime cid=%container.id pid=%proc.pid vpid=%proc.vpid ppid=%proc.ppid
+    uid=%user.uid exe=%proc.exepath name=%proc.name proto=%fd.l4proto
+    cip=%fd.cip cport=%fd.cport sip=%fd.sip sport=%fd.sport
+  priority: INFO
+  tags: [cyblocks]

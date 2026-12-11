@@ -1,0 +1,9 @@
+{
+  "name": "web-exec-full",
+  "scenarios": ["web_exec"],
+  "attackers": ["fixed", "adaptive"],
+  "workloads": ["limited", "realistic"],
+  "reps": 5,
+  "controls_reps": 3,
+  "schedule": {"benign_warmup_s": 30, "cooldown_s": 15, "max_duration_s": 300, "timeout_s": 900}
+}

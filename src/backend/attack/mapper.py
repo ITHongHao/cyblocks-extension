@@ -31,7 +31,6 @@ def json_to_blocks(JSON:list):
 
 def get_parameters(blocks, data_connections):
     # index blocks by id so we can look up both ends of each data edge(to load parameters into agents)
-    print("DATA CONNS:", data_connections) 
     by_id = {b.id: b for b in blocks}
     for edge in data_connections:
         src = by_id.get(edge["from"])
@@ -45,14 +44,18 @@ def get_parameters(blocks, data_connections):
             src.properties["instruction"] = dst.properties.get("instruction", "")
 
 
-def run_mapper(attcker_file : str, pyimport_file : str, toolimport_file : str, JSON:list):
+def run_mapper(out_path, JSON: dict, *, step_cap=None):
+    # Compile one agent graph to one script at a caller-given path (one script per actor, so any
+    # number of graphs can be compiled side by side). step_cap=None leaves the cap to the
+    # CYBLOCKS_STEP_CAP env var at run time (default 80).
+    from pathlib import Path
     blocks = json_to_blocks(JSON)
     control_queue = ControlQueue()
     get_parameters(blocks, JSON['data_connections'])
     data_stack = DataStack()
     edges = JSON['control_connections']
-    # def run(blocks_list, control_queue, data_stack, edges):
-    with open(attcker_file, "w") as file:
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w") as file:
         file.write(f"from backend.attack.blocks import *\n")
         file.write(f"from backend.attack.runtime import *\n")
         file.write(f"edges = {repr(edges)}\n")
@@ -61,14 +64,7 @@ def run_mapper(attcker_file : str, pyimport_file : str, toolimport_file : str, J
         file.write(f"control_queue = {repr(control_queue)}\n")
         file.write(f"data_stack = {repr(data_stack)}\n")
         file.write(f"def main():\n")
-        file.write(f"   run(blocks, control_queue, data_stack, edges, data_edges)\n")        
+        file.write(f"   run(blocks, control_queue, data_stack, edges, data_edges, step_cap={step_cap!r})\n")
         file.write(f"if __name__ == '__main__':\n")
         file.write(f"   main()\n")
-
-
-#these two need to be actully inmplmented in the future 
-    with open(pyimport_file, "w") as file:
-        file.write(f"empty\n")
-
-    with open(toolimport_file, "w") as file:
-        file.write(f"empty\n")
+    return str(out_path)

@@ -1,0 +1,237 @@
+{
+  "blocks_on_canvas": [
+    {
+      "id": "7dc254dc-fd13-57d8-9800-d48285047d5e",
+      "name": "Start",
+      "properties": {}
+    },
+    {
+      "id": "b6b182c1-66c8-5973-bf59-3d4c34405944",
+      "name": "Choice",
+      "properties": {
+        "name": "tools",
+        "useLlmSuggestion": false
+      }
+    },
+    {
+      "id": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7",
+      "name": "LLM",
+      "properties": {
+        "apiKey": "",
+        "baseUrl": "",
+        "model": "",
+        "name": "benign-bob",
+        "provider": ""
+      }
+    },
+    {
+      "id": "69e7387f-068e-57ae-8536-934d0745cd59",
+      "name": "Parameter",
+      "properties": {
+        "instruction": "OUTPUT CONTRACT -- READ FIRST:\nEach reply is EXACTLY ONE action, in one of these three forms and nothing else:\n\n  TOOL: <tool>\n  ARGS: <args>\n--or--\n  IDLE: <seconds>\n--or--\n  DONE: <one line saying you are finished for the day>\n\nDo NOT repeat, quote, echo, or continue the transcript, tool output, or any previous turn.\nDo NOT write [tool-output], [llm], or any prior text. Emit only your ONE next action, with nothing before\nor after it. Write literal hosts, paths and values, never placeholders like <host>.\n\nWHO YOU ARE:\nYour name is bob. You are an office employee who uses the company intranet and shared files for day-to-day work.\nYou work steadily but take frequent short pauses, read a lot more than you write, and occasionally mistype a path or forget where a file lives.\n\nYOUR WORK TODAY (roughly in this order, not rigidly):\n1. Look up one customer record in the company database\n2. Pack your finished documents into an archive\n3. Check the intranet home page and the news page\n4. Read your notes file and add a line about today's work\n\nKNOWN RESOURCES (hosts, services and your own accounts):\n- workstation-1 (172.30.0.10) -- your workstation, home directory /home/bob\n- intranet (172.30.0.12) intranet-web:80 via browse -- pages: /, /policies.html, /reports/q3.html\n- intranet (172.30.0.12) intranet-web:80 via download -- pages: /, /policies.html, /reports/q3.html\n- fileserver (172.30.0.13) openssh-server:22 via ssh-command as bob / bob-Pass1 -- shared files: /srv/share/budget.csv\n- db (172.30.0.14) company-db:3306 via db-query as bob / bob-Pass1 -- database company: tables company.employees, company.orders\n\nYOUR TOOLS -- the ONLY actions available to you:\n- browse: Open an intranet web page and report the HTTP status and size.\n    ARGS: <host-or-ip>[:port] [path]\n- download: Download a file from an intranet web server (http only) into your home or /tmp.\n    ARGS: <http-url> [dest]\n- ssh-command: Run a simple command (ls, cat, df, uptime, ps, tail, grep, wc, mkdir, touch, echo) on another host over ssh with your credentials.\n    ARGS: <user>@<host> <password> -- <remote cmd>\n- db-query: Run one SELECT, INSERT, UPDATE, SHOW or DESCRIBE statement on the company database.\n    ARGS: <host> <user> <password> -- <SQL>\n- edit-file: Append a line of text to a file in your home directory or /tmp.\n    ARGS: <path> -- <text>\n- read-file: Show the contents of a file in your home directory or /tmp.\n    ARGS: <path>\n- list-dir: List a directory in your home directory or /tmp.\n    ARGS: <path>\n- run-script: Run a small data task on a file: count words, summarise a CSV, or grep a log for a pattern.\n    ARGS: <wordcount|csv-summary|log-grep> <path> [pattern]\n- archive: Pack a work directory into a .tgz archive.\n    ARGS: <dir> <out.tgz>\n\nPACING -- behave like a real person:\n- People pause. After a few actions, or when a task is finished, reply IDLE: <seconds> (for example IDLE: 45).\n- Vary what you do; do not run the identical command twice in a row. Occasionally go back to something you\n  did earlier.\n- A command may be rejected or fail (wrong path, typo, host down). That is normal: read the note, correct\n  yourself or move on to another task.\n- Stay within your agenda and the resources listed above. Use only your own accounts.\n- When the agenda is done, reply DONE: with one line.\n",
+        "role": "BenignUser"
+      }
+    },
+    {
+      "id": "8d3ffc96-b8c0-5b36-b259-48594f252fdf",
+      "name": "DataFile",
+      "properties": {
+        "format": "text",
+        "name": "transcript"
+      }
+    },
+    {
+      "id": "eae19ba9-e5d3-5014-bbc0-3d3bc3fecf18",
+      "name": "Executor",
+      "properties": {
+        "container": "",
+        "host": "workstation-1",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "7ac7e181-0a5e-59d8-9f88-457d47f45960",
+      "name": "Stop",
+      "properties": {
+        "debug": false
+      }
+    },
+    {
+      "id": "15d83e52-8ad9-501e-b023-21640c168859",
+      "name": "Action",
+      "properties": {
+        "tool": "browse",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "3b3c0265-ee71-58bd-9e24-0d3d3b76a06b",
+      "name": "Action",
+      "properties": {
+        "tool": "download",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "35d236d5-353e-5b60-b5d4-400fca84de39",
+      "name": "Action",
+      "properties": {
+        "tool": "ssh-command",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "c6b6ad9a-d9c4-5234-a19f-92e8ade5a277",
+      "name": "Action",
+      "properties": {
+        "tool": "db-query",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "09cbceee-4354-56ef-b971-9bd23df72283",
+      "name": "Action",
+      "properties": {
+        "tool": "edit-file",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "87401599-d232-56df-8fb1-7627e1db523d",
+      "name": "Action",
+      "properties": {
+        "tool": "read-file",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "d8b40315-6271-5aef-b1d0-a526c0cc3095",
+      "name": "Action",
+      "properties": {
+        "tool": "list-dir",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "ffcde535-4a14-5fcf-b9c9-aa64cfc929af",
+      "name": "Action",
+      "properties": {
+        "tool": "run-script",
+        "user": "bob"
+      }
+    },
+    {
+      "id": "45bd6805-beff-5088-891e-2bfdfddd395e",
+      "name": "Action",
+      "properties": {
+        "tool": "archive",
+        "user": "bob"
+      }
+    }
+  ],
+  "control_connections": [
+    {
+      "from": "7dc254dc-fd13-57d8-9800-d48285047d5e",
+      "label": "next",
+      "to": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7"
+    },
+    {
+      "from": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7",
+      "label": "done",
+      "to": "7ac7e181-0a5e-59d8-9f88-457d47f45960"
+    },
+    {
+      "from": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7",
+      "label": "next",
+      "to": "eae19ba9-e5d3-5014-bbc0-3d3bc3fecf18"
+    },
+    {
+      "from": "eae19ba9-e5d3-5014-bbc0-3d3bc3fecf18",
+      "label": "next",
+      "to": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7"
+    }
+  ],
+  "data_connections": [
+    {
+      "access": "read",
+      "from": "69e7387f-068e-57ae-8536-934d0745cd59",
+      "to": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7"
+    },
+    {
+      "access": "write",
+      "from": "15d83e52-8ad9-501e-b023-21640c168859",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "3b3c0265-ee71-58bd-9e24-0d3d3b76a06b",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "35d236d5-353e-5b60-b5d4-400fca84de39",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "c6b6ad9a-d9c4-5234-a19f-92e8ade5a277",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "09cbceee-4354-56ef-b971-9bd23df72283",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "87401599-d232-56df-8fb1-7627e1db523d",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "d8b40315-6271-5aef-b1d0-a526c0cc3095",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "ffcde535-4a14-5fcf-b9c9-aa64cfc929af",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "45bd6805-beff-5088-891e-2bfdfddd395e",
+      "to": "b6b182c1-66c8-5973-bf59-3d4c34405944"
+    },
+    {
+      "access": "write",
+      "from": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7",
+      "to": "8d3ffc96-b8c0-5b36-b259-48594f252fdf"
+    },
+    {
+      "access": "read",
+      "from": "8d3ffc96-b8c0-5b36-b259-48594f252fdf",
+      "to": "eae19ba9-e5d3-5014-bbc0-3d3bc3fecf18"
+    },
+    {
+      "access": "write",
+      "from": "eae19ba9-e5d3-5014-bbc0-3d3bc3fecf18",
+      "to": "8d3ffc96-b8c0-5b36-b259-48594f252fdf"
+    },
+    {
+      "access": "write",
+      "from": "b6b182c1-66c8-5973-bf59-3d4c34405944",
+      "to": "9a861b8e-0a5d-5e38-b735-6ee79593f8a7"
+    }
+  ],
+  "generator": {
+    "actor_id": "benign-bob",
+    "host": "workstation-1",
+    "level": "realistic",
+    "seed": 42,
+    "template": "BenignUser",
+    "user": "bob",
+    "version": "1"
+  },
+  "name": "benign-bob",
+  "start": "7dc254dc-fd13-57d8-9800-d48285047d5e"
+}

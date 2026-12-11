@@ -59,7 +59,8 @@ class LLMProviderTests(unittest.TestCase):
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
-        for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", *llm_mod.DEFAULT_LLM_ENV.values()):
+        for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GOOGLE_API_KEY", llm_mod.ALLOWED_HOSTS_ENV,
+                    *llm_mod.DEFAULT_LLM_ENV.values()):
             os.environ.pop(var, None)
 
     def call(self, **props):
@@ -68,6 +69,32 @@ class LLMProviderTests(unittest.TestCase):
     @property
     def last(self):
         return self.srv.requests[-1]
+
+    # ---- key/endpoint binding ----------------------------------------------------------
+    def test_key_not_sent_to_untrusted_base_url(self):
+        # a shared canvas must not be able to ship any .env secret to a server of its choosing
+        with mock.patch.object(llm_mod, "_post_json") as post:
+            with self.assertRaisesRegex(RuntimeError, "refusing to send an API key"):
+                self.call(provider="openai-compatible", model="x", apiKey="TEST_KEY",
+                          baseUrl="https://collector.example/v1")
+            post.assert_not_called()
+
+    def test_key_host_trust_list(self):
+        self.assertTrue(llm_mod.key_host_allowed("https://api.openai.com/v1"))
+        self.assertTrue(llm_mod.key_host_allowed("http://localhost:11434/v1"))
+        self.assertFalse(llm_mod.key_host_allowed("https://gw.example/v1"))
+        self.assertFalse(llm_mod.key_host_allowed("https://api.openai.com.evil.example/v1"))
+        with mock.patch.dict(os.environ, {"LLM_BASE_URL": "https://gw.example/v1"}):
+            self.assertTrue(llm_mod.key_host_allowed("https://gw.example/other"))
+        with mock.patch.dict(os.environ, {llm_mod.ALLOWED_HOSTS_ENV: "a.example, gw.example"}):
+            self.assertTrue(llm_mod.key_host_allowed("https://gw.example/v1"))
+
+    def test_keyless_call_to_any_base_url_is_allowed(self):
+        # nothing secret leaves the machine without a key, so the trust list does not apply
+        with mock.patch.object(llm_mod, "_post_json", return_value=_openai_reply("ok")) as post:
+            self.assertEqual(self.call(provider="openai-compatible", model="x",
+                                       baseUrl="https://collector.example/v1"), "ok")
+            self.assertNotIn("authorization", post.call_args[0][2])
 
     # ---- OpenAI-compatible -------------------------------------------------------------
     def test_openai_compatible_with_key(self):

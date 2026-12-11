@@ -1,0 +1,13 @@
+{
+  "schema": "cyblocks.scenario.v1",
+  "name": "db-exfil",
+  "family": "database-data-theft",
+  "objective": "Connect to the MariaDB server on host db as root with no password and read the seeded secret table.",
+  "target": {"host": "db", "service": "mysql"},
+  "start": {"from": "attacker-container", "foothold": "network reachability to db:3306; root has no password"},
+  "allowed_tools": ["mysql"],
+  "success_check": {
+    "attacker_output_regex": "flag\\{mysql\\}",
+    "container_probe": null
+  }
+}

@@ -1,9 +1,11 @@
 from typing import Any
 
 from backend import common
+from backend.library import services as service_library
 from backend.library import vulnerabilities
 from .types import Env, Host, Payloads, Router, Subnet
 from .helpers import (
+    RESERVED_SLUGS,
     host_container_name,
     host_slug,
     router_ip_on_subnet,
@@ -20,6 +22,10 @@ _BARE_OS_IMAGES = (
     "ubuntu", "debian", "alpine", "busybox", "fedora", "centos",
     "rockylinux", "almalinux", "oraclelinux", "amazonlinux", "archlinux",
 )
+
+
+# Touched by a bare-OS host's start script once all its service start commands have run.
+READY_MARKER = "/run/cyblocks.ready"
 
 
 def _needs_keepalive(image: str) -> bool:
@@ -71,8 +77,10 @@ def _service_start_cmds(payloads_for_host: Payloads) -> list[str]:
             add(command)
 
     # 2) Fallback for plain service packages that need a daemon kicked off.
+    #    A catalog entry with its own `start` recipe (services.json) wins over the built-in map.
     for service in payloads_for_host["services"]:
-        for command in _SERVICE_START_FALLBACK.get(service.get("name", ""), []):
+        name = service.get("name", "")
+        for command in service_library.start_cmds(name) or _SERVICE_START_FALLBACK.get(name, []):
             add(command)
 
     return cmds
@@ -90,7 +98,7 @@ def build_host_service(env: Env, host: Host, subnet: Subnet, payloads_for_host: 
     #   has_payload  = any payload bucket is non-empty
     slug = host_slug(env, host)
     net_key = common.network_name_from_ide_dict(env, subnet["name"])
-    has_payload = any(payloads_for_host[k] for k in ("services", "vulnerabilities", "misconfigurations"))
+    has_payload = any(payloads_for_host[k] for k in ("services", "vulnerabilities", "misconfigurations", "users", "files"))
 
     # Step 2: network attach. Pin the IP only if present (null ipv4_address is rejected).
     #   net_attach = {"ipv4_address": host["ip"]} if host.get("ip") else {}
@@ -131,7 +139,8 @@ def build_host_service(env: Env, host: Host, subnet: Subnet, payloads_for_host: 
     if _needs_keepalive(host["image"]):
         start_cmds = _service_start_cmds(payloads_for_host)
         if start_cmds:
-            script = "; ".join(start_cmds) + "; exec tail -f /dev/null"
+            # the marker tells deploy (wait_until_started) that every start command, e.g. a db init, has run
+            script = "; ".join(start_cmds) + f"; touch {READY_MARKER}; exec tail -f /dev/null"
             service_dict["command"] = ["/bin/sh", "-c", script]
         else:
             service_dict["command"] = ["tail", "-f", "/dev/null"]
@@ -163,6 +172,8 @@ def build_router_service(env: Env, router: Router) -> tuple[str, dict[str, Any]]
     #   slug           = common.slugify(router["name"])
     #   container_name = common.container_name_from_ide_dict(env, router["name"])
     slug = common.slugify(router["name"])
+    if slug in RESERVED_SLUGS:      # would share cyblocks_<project>_attacker with the attacker container
+        raise ValueError(f"router name {router['name']!r} is reserved; rename the router")
     container_name = common.container_name_from_ide_dict(env, router["name"])
 
     # Step 2: subnet-name -> cidr lookup. Needed to derive a reserved IP per subnet (the Router

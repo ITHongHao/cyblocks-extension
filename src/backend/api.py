@@ -28,6 +28,19 @@ API SPEC
         docker service on Linux). Deploy lazily restarts it next time.
         -> 200 {"project": str, "status": "down", "backend": "stopped"}
 
+  Experiments (one at a time per process, see backend.experiment.orchestrator):
+  POST /experiment/start   {env, attacker?, benign:[{actor_id?, graph}], schedule?, reset_env?, canaries?}
+        -> {"run_id", "run_dir"}
+  POST /experiment/status  {run_id, cursors:{actor_id:int}}
+        -> {"run_id","state","status","actors":{id:{"lines","cursor","done","returncode"}},
+            "manifest_summary":{...},"run_dir"}   (per-actor lines are the /attack-status contract)
+  POST /experiment/stop    {run_id}  -> {"run_id","state","status"}
+  POST /experiment/input   {run_id, actor_id, value, text}  -> {"ok": true}
+  GET  /experiment/runs    -> [{"run_id","project","state","status","started_at","ended_at","run_dir"}, ...]
+  POST /generate-benign    {env, level?, seed?, users?, add_workstation?, steps?}
+        -> the generator result {"graphs","needs_workstation","env","generator_version"}; the env is
+           edited only when add_workstation is true.
+
   Any handler error -> 500 {"error": str, "traceback": str}.
 
 Run:  uv run python -m backend.api     (listens on http://127.0.0.1:8000)
@@ -99,7 +112,7 @@ def do_compile(raw_env: dict) -> dict:
 def do_compile_attack(attack: dict) -> dict:
     _MAIN_PY.parent.mkdir(parents=True, exist_ok=True)
     out = str(_MAIN_PY)
-    run_mapper(out, out + ".pyimport", out + ".toolimport", attack)
+    run_mapper(out, attack)
     with open(out) as f:
         return {"project": attack.get("name", "attack"), "main_py": f.read()}
 
@@ -189,16 +202,155 @@ def do_end(payload: dict) -> dict:
     return result
 
 
-POST_ROUTES = {"/compile": do_compile, "/deploy": do_deploy, "/quit": do_quit, "/end": do_end, "/compile-attack": do_compile_attack,"/deploy-attacker": do_deploy_attacker, "/quit-attacker": do_quit_attacker, "/run-attack": do_run_attack, "/attack-status": do_attack_status, "/attack-input": do_attack_input }
+# --- experiments -----------------------------------------------------------
+# orchestrator imports this module (it drives do_deploy etc.), so it is imported lazily here.
+_experiment_deps = None      # tests inject the orchestrator's fake deps; None = the real side effects
+_runs_base = None            # tests point the run listing at a temp dir; None = the repo's runs/
+
+
+def do_experiment_start(payload: dict) -> dict:
+    from backend.experiment import orchestrator
+    if not payload.get("env"):
+        raise ValueError("experiment/start needs an env")
+    exp = orchestrator.start_experiment(
+        payload["env"], attacker=payload.get("attacker") or None, benign=payload.get("benign") or [],
+        schedule=payload.get("schedule"), reset_env=bool(payload.get("reset_env")),
+        canaries=payload.get("canaries", True), deps=_experiment_deps)
+    return {"run_id": exp.run_id, "run_dir": str(exp.paths.root)}
+
+
+def _experiment(run_id):
+    from backend.experiment import orchestrator
+    exp = orchestrator.get(run_id)
+    if exp is None:
+        raise KeyError(f"unknown experiment {run_id}")
+    return exp
+
+
+def do_experiment_status(payload: dict) -> dict:
+    exp = _experiment(payload["run_id"])
+    cursors = payload.get("cursors") or {}
+    actors = {actor_id: exp.lines(actor_id, int(cursors.get(actor_id, 0)))
+              for actor_id, _kind, _graph in exp.actor_list}
+    return {"run_id": exp.run_id, "state": exp.state, "status": exp.status, "actors": actors,
+            "manifest_summary": exp.summary(), "run_dir": str(exp.paths.root)}
+
+
+def do_experiment_stop(payload: dict) -> dict:
+    from backend.experiment import orchestrator
+    exp = orchestrator.stop(payload["run_id"])            # asks the run to stop; poll /experiment/status
+    return {"run_id": exp.run_id, "state": exp.state, "status": exp.status}
+
+
+def do_experiment_input(payload: dict) -> dict:
+    # same job as /attack-input, for one actor of the experiment
+    exp = _experiment(payload["run_id"])
+    exp.send_input(payload["actor_id"], {"decision": str(payload.get("value", "")).strip(),
+                                         "text": str(payload.get("text", "")).strip()})
+    return {"ok": True}
+
+
+def do_experiment_runs() -> list:
+    from backend.experiment.manifest import Manifest
+    from backend.experiment.runs import list_runs
+    out = []
+    for paths in list_runs(_runs_base):
+        try:
+            m = Manifest.load(paths.manifest)
+        except Exception:
+            continue
+        out.append({"run_id": m.run_id, "project": m.project, "state": m.state, "status": m.status,
+                    "started_at": m.started_at, "ended_at": m.ended_at, "run_dir": str(paths.root)})
+    return out
+
+
+def do_generate_benign(payload: dict) -> dict:
+    # headless: never edits the env unless add_workstation is true
+    from backend.benign import generator
+    if not payload.get("env"):
+        raise ValueError("generate-benign needs an env")
+    return generator.generate(payload["env"], payload.get("level", "limited"), int(payload.get("seed", 42)),
+                              users=payload.get("users"), add_workstation=bool(payload.get("add_workstation")),
+                              steps=int(payload.get("steps", 20)))
+
+
+POST_ROUTES = {"/compile": do_compile, "/deploy": do_deploy, "/quit": do_quit, "/end": do_end, "/compile-attack": do_compile_attack,"/deploy-attacker": do_deploy_attacker, "/quit-attacker": do_quit_attacker, "/run-attack": do_run_attack, "/attack-status": do_attack_status, "/attack-input": do_attack_input,
+               "/experiment/start": do_experiment_start, "/experiment/status": do_experiment_status,
+               "/experiment/stop": do_experiment_stop, "/experiment/input": do_experiment_input,
+               "/generate-benign": do_generate_benign}
 
 # --- HTTP plumbing ---------------------------------------------------------
+# This API deploys containers and runs commands, so only the local IDE may drive it. A browser tab
+# on any other site can still reach 127.0.0.1, so three checks keep it out:
+#  - Origin: a browser sends it on every POST; only the IDE's own origin (this machine, the Vite dev
+#    or preview port) is accepted, not just any local page. Non-browser clients (curl, the CLI,
+#    tests) send none and are allowed. CYBLOCKS_UI_PORTS (comma-separated) overrides the ports.
+#  - Host: must name this machine. A DNS-rebinding page arrives with its own hostname here.
+#  - POST bodies must be application/json, which no cross-site "simple" request can send without a
+#    preflight, and the preflight only succeeds for an allowed Origin.
+_LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "[::1]"}
+UI_PORTS = ("5173", "4173")          # Vite dev (strictPort in vite.config.js) and `vite preview`
+
+
+def _split_hostport(hostport: str) -> tuple[str, str]:
+    hostport = (hostport or "").strip().lower()
+    if hostport.startswith("["):                                     # [::1]:5173
+        host, _, rest = hostport.partition("]")
+        return host + "]", rest[1:] if rest.startswith(":") else ""
+    if hostport.count(":") == 1:
+        host, _, port = hostport.partition(":")
+        return host, port
+    return hostport, ""
+
+
+def _hostname(hostport: str) -> str:
+    return _split_hostport(hostport)[0]
+
+
+def _ui_ports() -> set:
+    override = [p.strip() for p in os.environ.get("CYBLOCKS_UI_PORTS", "").split(",") if p.strip()]
+    return set(override or UI_PORTS)
+
+
+def origin_allowed(origin) -> bool:
+    if origin is None:
+        return True
+    scheme, sep, rest = origin.partition("://")
+    if not sep or scheme not in ("http", "https") or "/" in rest:
+        return False
+    host, port = _split_hostport(rest)
+    return host in _LOCAL_HOSTNAMES and port in _ui_ports()
+
+
+def host_allowed(host) -> bool:
+    return _hostname(host or "") in _LOCAL_HOSTNAMES
+
+
 class Handler(BaseHTTPRequestHandler):
     def _cors(self) -> None:
-        self.send_header("Access-Control-Allow-Origin", "*")          # dev: allow the Vite origin
+        origin = self.headers.get("Origin")
+        if origin and origin_allowed(origin):                        # echo only a local origin
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-    def _send(self, code: int, obj: dict) -> None:
+    def _refuse_foreign(self, require_json=False) -> bool:
+        # True (and a 403 sent) when the request does not come from this machine's IDE.
+        if not host_allowed(self.headers.get("Host")):
+            self._send(403, {"error": "forbidden: Host must be localhost"})
+            return True
+        if not origin_allowed(self.headers.get("Origin")):
+            self._send(403, {"error": "forbidden: cross-origin request"})
+            return True
+        if require_json:
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if ctype != "application/json":
+                self._send(415, {"error": "POST body must be Content-Type: application/json"})
+                return True
+        return False
+
+    def _send(self, code: int, obj) -> None:
         body = json.dumps(obj).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -208,15 +360,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_OPTIONS(self) -> None:                                    # CORS preflight
+        if self._refuse_foreign():
+            return
         self.send_response(204)
         self._cors()
         self.end_headers()
 
     def do_GET(self) -> None:
+        if self._refuse_foreign():
+            return
         if self.path == "/health":
             self._send(200, {"status": "ok"})
         elif self.path == "/vulnerabilities":
             self._send(200, vulnerabilities.list_vulnerabilities())
+        elif self.path == "/experiment/runs":
+            self._send(200, do_experiment_runs())
         elif self.path == "/services":
             self._send(200, services.list_services())
         else:
@@ -227,14 +385,93 @@ class Handler(BaseHTTPRequestHandler):
         if handler is None:
             self._send(404, {"error": f"unknown endpoint {self.path}"})
             return
+        if self._refuse_foreign(require_json=True):
+            return
         try:
             length = int(self.headers.get("Content-Length", 0))
             payload = json.loads(self.rfile.read(length) or b"{}")
             self._send(200, handler(payload))
         except Exception as exc:
-            self._send(500, {"error": str(exc), "traceback": traceback.format_exc()})
+            # the traceback goes to the API's own terminal; the client only gets the message
+            print(f"cyblocks api: {self.path} failed\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+            self._send(500, {"error": str(exc)})
+
+
+SHUTDOWN_TIMEOUT_S = 120     # how long a graceful API stop waits for a live experiment to clean up
+
+
+def _sigterm_to_interrupt(signum, frame) -> None:
+    # start.sh stops the API with SIGTERM: take the same clean-shutdown path as Ctrl-C
+    raise KeyboardInterrupt
+
+
+def stop_live_experiment(timeout=SHUTDOWN_TIMEOUT_S):
+    """Stop the experiment this process is running, if any, through the orchestrator's normal stop path
+    (actors, collectors and the telemetry volume are cleaned up by the run thread) and wait for it, bounded.
+    Returns the experiment that was stopped, or None."""
+    from backend.experiment import orchestrator
+    exp = orchestrator.current()
+    if exp is None or exp.done:
+        return None
+    print(f"cyblocks api: stopping experiment {exp.run_id} before exit", flush=True)
+    orchestrator.stop(exp.run_id, wait=True, timeout=timeout)
+    if not exp.done:
+        print(f"cyblocks api: experiment {exp.run_id} did not finish cleaning up within {timeout}s",
+              file=sys.stderr, flush=True)
+    return exp
+
+
+def main(argv=None) -> None:
+    import argparse
+    import signal
+    from backend.experiment.manifest import mark_abandoned
+    ap = argparse.ArgumentParser(prog="backend.api")
+    ap.add_argument("--port", type=int, default=PORT)
+    port = ap.parse_args(argv).port
+    mark_abandoned()          # runs left "running" by a previous API process
+    sweep_leftover_collectors()
+    server = ThreadingHTTPServer((HOST, port), Handler)
+    signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
+    print(f"cyblocks api listening on http://{HOST}:{port}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        # a second Ctrl-C / SIGTERM while the live run cleans up must not cut the cleanup short
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, _still_cleaning_up)
+        stop_live_experiment()
+
+
+def _still_cleaning_up(signum, frame) -> None:
+    print("cyblocks api: still cleaning up the experiment, please wait", file=sys.stderr, flush=True)
+
+
+def sweep_leftover_collectors(runner=None) -> list:
+    # Collectors of a process that was hard-killed keep running (the kernel collector is privileged).
+    # Remove them at startup unless their project still has a run in progress (e.g. a headless CLI run).
+    from backend import telemetry
+    from backend.experiment.manifest import Manifest
+    from backend.experiment.runs import list_runs
+    live = set()
+    for paths in list_runs():
+        try:
+            m = Manifest.load(paths.manifest)
+        except Exception:
+            continue
+        if m.status == "running":
+            live.add(m.project)
+    try:
+        removed = telemetry.sweep_orphan_collectors(live, runner)
+    except Exception as exc:                 # Docker not running: nothing to sweep, never block startup
+        print(f"cyblocks api: could not check for leftover collectors ({exc})", file=sys.stderr, flush=True)
+        return []
+    if removed:
+        print(f"cyblocks api: removed leftover telemetry collectors {removed}", flush=True)
+    return removed
 
 
 if __name__ == "__main__":
-    print(f"cyblocks api listening on http://{HOST}:{PORT}")
-    ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
+    main()

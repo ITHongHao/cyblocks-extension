@@ -115,8 +115,16 @@ cursor: pointer;
 font-size: 13px;
 }
 
-.Menu button:hover {
+.Menu button:hover, .Menu .MenuItem:hover {
 background: #3a3a4a;
+}
+
+/* a menu entry that wraps a hidden file input (File > Import…) */
+.Menu .MenuItem {
+padding: 6px 8px;
+border-radius: 4px;
+cursor: pointer;
+font-size: 13px;
 }
 
 .Dialog {
