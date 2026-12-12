@@ -1,4 +1,5 @@
 import base64
+import ipaddress
 import posixpath
 import re
 import shlex
@@ -15,9 +16,29 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
+# Canvas values end up inside Dockerfile instructions and a router shell script, and a canvas can come
+# from anyone. Identifiers are validated (a newline or shell metacharacter is rejected); free text is
+# base64-encoded. Valid names keep rendering exactly as before.
+_IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}")
+_PACKAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+_:-]{0,127}")
+_PORT = re.compile(r"[0-9]{1,5}(/(tcp|udp))?")
+_USER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,31}")
+
+
+def _checked(value, pattern, what: str) -> str:
+    text = str(value)
+    if not pattern.fullmatch(text):
+        raise ValueError(f"invalid {what} {text[:40]!r}: only letters, digits and . _ - + : / @ are allowed "
+                         f"(no spaces, quotes, newlines or shell characters)")
+    return text
+
+
 def write_file_line(path: str, contents: str, owner: str | None = None) -> str:
     # One RUN line that writes `contents` to `path` byte-for-byte. The text travels as base64, so
     # quotes, newlines and shell metacharacters in it cannot break (or inject into) the build.
+    # quoting cannot protect a newline: it ends the Dockerfile instruction
+    if not path or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise ValueError(f"invalid file path {path[:40]!r}: it is empty or contains a control character")
     parent = posixpath.dirname(path) or "/"
     line = f"RUN mkdir -p {shlex.quote(parent)} && echo {_b64(contents)} | base64 -d > {shlex.quote(path)}"
     if owner:
@@ -68,17 +89,17 @@ def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = F
     #   tell this renderer whether to install the `ip` tool (see Step 4b below).
 
     # Step 1: base image. Every line below appends to this string.
-    dockerfile = f"FROM {image}\n"
+    dockerfile = f"FROM {_checked(image, _IMAGE, 'image')}\n"
 
     # Step 2: services -> install layers (portable across debian/alpine/rhel), then EXPOSE.
     for service in payloads_for_host["services"]:
-        pkg = service["name"]   # the PACKAGE name -- NOT the whole service dict
+        pkg = _checked(service["name"], _PACKAGE, "service name")   # the PACKAGE name -- NOT the whole service dict
         recipe = service_library.recipe_lines(pkg)
         if recipe:
             # catalog entry with its own install recipe (services.json "lines"), like vulns have
             dockerfile += "\n".join(recipe) + "\n"
             if service.get("port"):
-                dockerfile += f"EXPOSE {service['port']}\n"
+                dockerfile += f"EXPOSE {_checked(service['port'], _PORT, 'port')}\n"
             continue
         # Best-effort install: a service may be a LOGICAL anchor rather than an apt package -- e.g.
         # a web app served by the base image (struts on a tomcat:* host) or a vuln that installs its
@@ -92,7 +113,7 @@ def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = F
         dockerfile += f" || true\n"
         # EXPOSE only when the service declares a port.
         if service.get("port"):
-            dockerfile += f"EXPOSE {service['port']}\n"
+            dockerfile += f"EXPOSE {_checked(service['port'], _PORT, 'port')}\n"
 
     # Step 3: vulnerabilities -> query the library for the real recipe (Dockerfile lines that stand
     #   up the vuln + a marker file). Unknown names fall back to a marker file only (see
@@ -104,7 +125,7 @@ def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = F
     # Step 4: misconfigurations -> marker file (description if present, else name).
     for misc in payloads_for_host["misconfigurations"]:
         tag = misc.get("description") or misc["name"]
-        dockerfile += f"RUN mkdir -p /etc/cyblocks && echo '{tag}' >> /etc/cyblocks/misconfigurations\n"
+        dockerfile += f"RUN mkdir -p /etc/cyblocks && echo {_b64(str(tag) + chr(10))} | base64 -d >> /etc/cyblocks/misconfigurations\n"
 
     # Step 4b (iproute2 THREAD): when `routed`, install the `ip` binary so deploy's apply_routes
     #   can run `docker exec ... ip route replace`. Append the SAME portable install you use for
@@ -127,6 +148,7 @@ def render_host_docker(image: str, payloads_for_host: Payloads, routed: bool = F
     #     - elevate admins/root (sudo on debian, wheel on rhel/alpine -- same || fallback style).
     #   NOTE: do users BEFORE files so a future `chown <user> <path>` has an account to point at.
     for user in payloads_for_host["users"]:
+        _checked(user["name"], _USER, "user name")
         dockerfile += f"RUN useradd -m -s /bin/bash {user['name']}\n"
         if user.get("password"):
             # base64 so a quote in the password cannot break the build
@@ -159,7 +181,7 @@ def render_router_docker(image: str) -> str:
     # COPY entrypoint.sh /entrypoint.sh
     # RUN chmod +x /entrypoint.sh
     # ENTRYPOINT ["/entrypoint.sh"]
-    dockerfile = f"FROM {image}\n"
+    dockerfile = f"FROM {_checked(image, _IMAGE, 'image')}\n"
     dockerfile += "RUN (apt-get update && apt-get install -y iptables) \\\n"
     dockerfile += " || (apk add --no-cache iptables) \\\n"
     dockerfile += " || (yum install -y iptables)\n"
@@ -180,6 +202,7 @@ def render_router_entrypoint(env_cidrs: list[str] | None = None) -> str:
     entrypoint = "#!/bin/sh\n"
     entrypoint += "sysctl -w net.ipv4.ip_forward=1\n"
     for cidr in env_cidrs or []:
+        cidr = str(ipaddress.ip_network(cidr, strict=False))      # ValueError on anything but a network
         entrypoint += f"iptables -t nat -A POSTROUTING -d {cidr} -j RETURN\n"
     entrypoint += "iptables -t nat -A POSTROUTING -j MASQUERADE\n"
     entrypoint += "if [ \"$#\" -gt 0 ]; then\n"

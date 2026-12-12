@@ -124,6 +124,7 @@ class ApiExperimentTest(unittest.TestCase):
         with mock.patch.object(api, "ThreadingHTTPServer", return_value=server), \
                 mock.patch("backend.experiment.manifest.mark_abandoned"), \
                 mock.patch.object(api, "sweep_leftover_collectors"), \
+                mock.patch.object(api, "API_TOKEN", None), \
                 mock.patch("signal.signal", side_effect=lambda sig, fn: handlers.setdefault(sig, fn)), \
                 mock.patch("builtins.print"):
             api.main(["--port", "0"])

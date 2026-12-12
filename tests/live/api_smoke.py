@@ -19,6 +19,7 @@ from backend import common
 from tests.live.test_s5_experiment import ATTACKER_STEPS, leftovers
 from tests.support import FIXTURES, load_fixture, scripted_graph
 
+TOKEN = "api-smoke-token"
 SCHEDULE = {"benign_warmup_s": 20, "cooldown_s": 8, "max_duration_s": 180}
 
 
@@ -35,14 +36,15 @@ class Api:
     def call(self, path, body=None, timeout=300):
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method="GET" if body is None else "POST",
-                                     headers={} if body is None else {"Content-Type": "application/json"})
+                                     headers={"Authorization": f"Bearer {TOKEN}",
+                                              **({} if body is None else {"Content-Type": "application/json"})})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read())
 
 
 def start_server():
     port = free_port()
-    env = dict(os.environ, CYBLOCKS_DELAY_SCALE="0.02", PYTHONUNBUFFERED="1")
+    env = dict(os.environ, CYBLOCKS_DELAY_SCALE="0.02", PYTHONUNBUFFERED="1", CYBLOCKS_API_TOKEN=TOKEN)
     proc = subprocess.Popen([sys.executable, "-m", "backend.api", "--port", str(port)], cwd=common.REPO_ROOT,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     api = Api(port)
@@ -84,7 +86,7 @@ def run_smoke(api: Api, log=print) -> dict:
             api.call("/experiment/start", {"env": env, "benign": [by_user["carol"]]})
             raise AssertionError("a second experiment was accepted")
         except urllib.error.HTTPError as e:
-            assert e.code == 500 and "still running" in json.loads(e.read())["error"]
+            assert e.code == 409 and "still running" in json.loads(e.read())["error"]
         cursors, seen, deadline, st = {}, {}, time.time() + 600, None
         while time.time() < deadline:
             st = api.call("/experiment/status", {"run_id": run_id, "cursors": cursors})

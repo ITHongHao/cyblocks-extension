@@ -70,6 +70,10 @@ class Deps:
         items = generator.generate(env, level=workload, seed=seed)["graphs"]
         return [{"actor_id": g["actor_id"], "graph": g["attack"]} for g in items]
 
+    def probe(self, container, command) -> str:
+        from backend.scenarios import check
+        return check.docker_probe(container, command)
+
     def start_experiment(self, env, attacker=None, benign=(), schedule=None, reset_env=False, deps=None):
         from backend.experiment import orchestrator
         return orchestrator.start_experiment(env, attacker=attacker, benign=benign, schedule=schedule,
@@ -104,7 +108,7 @@ def run_cell(cell: dict, scenario_bundle: dict, deps: "Deps", out_dir, timeout_s
     if attacker is not None:
         from backend.scenarios import check
         scenario_dir = Path(deps.scenarios_dir) / cell["scenario"]
-        check.evaluate_run(scenario_dir, paths.root)
+        check.evaluate_run(scenario_dir, paths.root, probe=deps.probe)
 
     status = "completed" if manifest.status == "completed" else "failed"
     return {"status": status, "run_id": run_id, "error": manifest.error or ""}
@@ -185,4 +189,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    common.load_cyblocks_env()
     sys.exit(main())

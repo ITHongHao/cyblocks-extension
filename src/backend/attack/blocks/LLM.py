@@ -78,6 +78,7 @@ class LLMHTTPError(RuntimeError):
 # listed in LLM_ALLOWED_HOSTS (comma-separated), or a local server. Otherwise a block could name any
 # env var as apiKey and point baseUrl at a server that collects it.
 ALLOWED_HOSTS_ENV = "LLM_ALLOWED_HOSTS"
+ALLOWED_KEY_ENVS_ENV = "LLM_ALLOWED_KEY_ENVS"   # comma-separated extra env-var names usable as apiKey
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
@@ -86,6 +87,27 @@ def _host(url):
         return (urllib.parse.urlsplit(url).hostname or "").lower()
     except ValueError:
         return ""
+
+
+# apiKey names an env var, and a canvas is untrusted, so it must not be able to pick HOME or a cloud
+# credential and have it sent to a provider. Allowed: a provider's default key variable, the default
+# LLM's (LLM_API_KEY_ENV), anything listed in LLM_ALLOWED_KEY_ENVS, or a name that looks like an LLM
+# key (…_KEY / …_TOKEN) and is not a well-known cloud/VCS/system secret.
+_KEY_LIKE = re.compile(r".*(_KEY|_TOKEN)", re.IGNORECASE)
+_SECRET_LIKE = re.compile(r"(?i)(AWS_|GCP_|AZURE_|GITHUB|GITLAB|SSH|SECRET|PASSW|CREDENTIAL|PRIVATE|"
+                          r"NPM|PYPI|SLACK|DISCORD|TELEGRAM|DOCKER|VAULT|VERCEL|NETLIFY|CLOUDFLARE|HF_|HUGGING)")
+
+
+def key_env_allowed(name):
+    if name.upper().startswith("CYBLOCKS_"):          # the IDE's own session token: never, not even by opt-in
+        return False
+    if name in {k for _, _, k in PROVIDERS.values() if k}:
+        return True
+    if name == os.environ.get(DEFAULT_LLM_ENV["apiKey"], "").strip():
+        return True
+    if name in {n.strip() for n in os.environ.get(ALLOWED_KEY_ENVS_ENV, "").split(",") if n.strip()}:
+        return True
+    return bool(_KEY_LIKE.fullmatch(name)) and not _SECRET_LIKE.search(name)
 
 
 def key_host_allowed(root):
@@ -116,12 +138,24 @@ def _strip_reasoning(text):
 # POST a JSON body and return the decoded JSON reply. urllib's own HTTPError only says
 # "HTTP Error 400: Bad Request"; the provider's error body is what actually tells you what's wrong
 # (bad model name, unsupported parameter, bad key...), so surface it.
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The key-host check only looks at the first URL, so a redirect (which urllib would follow,
+    replaying our headers) could carry the API key to a host we never approved."""
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def _open(req, ctx, timeout):
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ctx), _NoRedirect)
+    return opener.open(req, timeout=timeout)
+
+
 def _post_json(url, body, headers, ctx):
     timeout = float(os.environ.get("LLM_TIMEOUT", "120"))   # local models can be slow
     req = urllib.request.Request(url, data=json.dumps(body).encode(),
                                  headers={"content-type": "application/json", **headers})
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+        with _open(req, ctx, timeout) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as e:
         raise LLMHTTPError(e.code, url, e.read().decode("utf-8", "replace")) from None
@@ -346,6 +380,9 @@ class LLM(Block):
         if not _ENV_NAME.fullmatch(key_env):         # don't echo it: it's probably a pasted secret
             raise RuntimeError("apiKey must be the NAME of an env var in your .env (e.g. "
                                "MY_LLM_API_KEY), not the key itself")
+        if not key_env_allowed(key_env):
+            raise RuntimeError(f"{key_env!r} is not an allowed API-key variable: use a name ending in "
+                               f"_API_KEY/_KEY/_TOKEN, or list it in {ALLOWED_KEY_ENVS_ENV} in your .env")
         api_key = os.environ.get(key_env, "")
         if not api_key:                                      # fail clearly, not with a cryptic HTTP error
             raise RuntimeError(f"No API key: env var {key_env!r} is not set (check your .env)")

@@ -34,6 +34,26 @@ def container_name_from_ide_dict(IDE_dict: dict, container_id: str) -> str:
 def service_name_from_ide_dict(IDE_dict: dict, service_id: str) -> str:
     return f"cyblocks_{project_name_from_ide_dict(IDE_dict)}_{slugify(service_id)}"
 
+class Busy(RuntimeError):
+    """The request is fine but something else is using what it needs (HTTP 409)."""
+
+
+def env_file_settings(path: Path | None = None) -> dict:
+    """The non-empty CYBLOCKS_* lines of `.env`. Only those names: provider keys stay in the file until
+    an LLM block loads them."""
+    from dotenv import dotenv_values
+    path = path or REPO_ROOT / ".env"
+    if not path.is_file():
+        return {}
+    return {k: v for k, v in dotenv_values(path).items() if k.startswith("CYBLOCKS_") and v}
+
+
+def load_cyblocks_env(path: Path | None = None) -> None:
+    """Call at the start of every program that deploys. A variable already set in the shell wins."""
+    for name, value in env_file_settings(path).items():
+        os.environ.setdefault(name, value)
+
+
 def docker_bin() -> str:
     # Prefer the standalone Docker Engine CLI over Docker Desktop's client. On Apple-Silicon macOS
     # the Homebrew (engine) client is /opt/homebrew/bin/docker while Desktop's is

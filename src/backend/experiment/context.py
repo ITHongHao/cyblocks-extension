@@ -57,6 +57,7 @@ def current(environ=None) -> RunContext | None:
 
 def actor_env(run_dir: Path, actor_id: str, actor_kind: str, project: str, base=None) -> dict:
     env = dict(os.environ if base is None else base)
+    env.pop("CYBLOCKS_API_TOKEN", None)      # an actor script has no business calling the API
     env.update({ENV_RUN_DIR: str(run_dir), ENV_ACTOR_ID: actor_id,
                 ENV_ACTOR_KIND: actor_kind, ENV_PROJECT: project, "PYTHONUNBUFFERED": "1"})
     return env

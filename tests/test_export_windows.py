@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.export.windows import FEATURES, META, windows_for_run, write_csv
+from backend.export.windows import FEATURES, META, find_runs, windows_for_run, write_csv
 
 H1, H2 = "c_host1", "c_host2"
 
@@ -70,6 +70,27 @@ class WindowsTest(unittest.TestCase):
         path = Path(tempfile.mkdtemp()) / "w.csv"
         write_csv(rows, path)
         self.assertEqual(path.read_text().splitlines()[0], ",".join(META + FEATURES))
+
+
+class FindRunsTest(unittest.TestCase):
+    def _run(self, root, project, name, manifest):
+        d = root / project / "experiments" / name
+        d.mkdir(parents=True)
+        (d / "labels.jsonl").write_text("")
+        (d / "manifest.json").write_text(json.dumps(manifest))
+        return d
+
+    def test_scanning_a_runs_root_skips_runs_without_scenario_and_condition(self):
+        root = Path(tempfile.mkdtemp())
+        good = self._run(root, "p", "good", {"scenario": "s", "condition": {"attacker": "fixed", "workload": "limited"}})
+        self._run(root, "p", "adhoc", {"scenario": "", "condition": {}})           # hand-started run
+        self._run(root, "p", "half", {"scenario": "s", "condition": {}})
+        self.assertEqual(find_runs([root]), [good])
+
+    def test_an_explicitly_named_run_is_kept(self):
+        root = Path(tempfile.mkdtemp())
+        adhoc = self._run(root, "p", "adhoc", {"scenario": "", "condition": {}})
+        self.assertEqual(find_runs([adhoc]), [adhoc])
 
 
 if __name__ == "__main__":

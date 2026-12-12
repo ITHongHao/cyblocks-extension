@@ -10,7 +10,7 @@ import yaml
 
 from backend import common
 from backend.compiler.hosts_routers import READY_MARKER
-from . import boot
+from . import boot, preflight
 
 START_TIMEOUT_S = 240
 
@@ -158,6 +158,7 @@ def deploy(environment: dict[str, Any], *, docker: str, project_override: str | 
     #   from dockerfiles/<slug>/, and starts each container with its caps/sysctls/mem/ports/IP.
     #   FIX: common.run([...], log_path=log).  (compose uses the file's top-level `name:` as the
     #   project namespace, so -p is optional.)
+    preflight.check_subnets(environment, docker, project)        # clear message instead of "Pool overlaps"
     common.run([docker, "compose", "-f", compose_path, "up", "-d", "--build", "--remove-orphans"], log_path=log)
 
     # Step 4: (DEFERRED -- routing milestone) host iptables FORWARD rules, which compose can't do.
@@ -192,6 +193,7 @@ if __name__ == "__main__":
 
     if len(sys.argv) < 2:
         raise SystemExit("usage: python3 -m backend.deploy.docker <env.json>  (run the compile step first)")
+    common.load_cyblocks_env()
     env = common.load_json(Path(sys.argv[1]))
     state = deploy(env, docker=common.docker_bin(), project_override=None)
     print(json.dumps(state, indent=2))

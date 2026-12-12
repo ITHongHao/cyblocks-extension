@@ -88,6 +88,14 @@ export const exportCanvas = (file, viewport) => {
 
 // ---- Import ----
 
+// An unknown block type would load as an empty box with no handles, so refuse the file instead.
+const AGENT_TYPES = ["Human", "LLM", "Start", "Stop", "Choice", "DataFile", "Parameter", "Action", "Executor"];
+const ENV_TYPES = ["Subnet", "Router", "Host", "Service", "Vulnerability", "Misconfiguration", "User", "File"];
+const checkTypes = (types, allowed) => {
+  const bad = types.find((t) => !allowed.includes(t));
+  if (bad !== undefined) throw new Error(`unknown block type "${String(bad).slice(0, 40)}"`);
+};
+
 // -> {kind: "canvas", file, viewport} | {kind: "env", env} | {kind: "attack", attack}
 export const parseImport = (text) => {
   let data;
@@ -99,11 +107,15 @@ export const parseImport = (text) => {
     if (bad >= 0) throw new Error(`canvas node #${bad + 1} lacks an id, data.blockType or position`);
     if (data.edges.some((e) => !e?.id || !e.source || !e.target))
       throw new Error("canvas has an edge without id, source or target");
+    checkTypes(data.nodes.map((n) => n.data.blockType), data.type === "attacker" ? AGENT_TYPES : ENV_TYPES);
     const file = { name: data.name, type: data.type, nodes: data.nodes, edges: data.edges };
     if (data.generator) file.generator = data.generator;
     return { kind: "canvas", file, viewport: data.viewport ?? null };
   }
-  if (Array.isArray(data?.blocks_on_canvas)) return { kind: "attack", attack: data };
+  if (Array.isArray(data?.blocks_on_canvas)) {
+    checkTypes(data.blocks_on_canvas.map((b) => b?.name), AGENT_TYPES);
+    return { kind: "attack", attack: data };
+  }
   if (Array.isArray(data?.hosts) && Array.isArray(data?.connections)) return { kind: "env", env: data };
   throw new Error("expected a *-canvas.json, *-env.json (flat environment) or *-attack.json file");
 };

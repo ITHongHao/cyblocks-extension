@@ -30,6 +30,17 @@ def _attacker_output_match(run_dir, pattern) -> tuple:
     return False, None
 
 
+def docker_probe(container, command, runner=None) -> str:
+    """Default probe: run `command` inside the (still running) container and return its output.
+    A missing docker binary, container or a timeout yields "" so the check scores 'not succeeded'."""
+    from backend.attack.blocks import exec_util
+    try:
+        _code, out, _timed_out = exec_util.run_in_container(container, command, runner=runner)
+    except OSError:
+        return ""
+    return out or ""
+
+
 def evaluate(scenario: dict, run_dir, probe=None) -> dict:
     """probe(container, command) -> output text; only used when container_probe is declared."""
     check = scenario.get("success_check") or {}
@@ -58,7 +69,9 @@ def evaluate(scenario: dict, run_dir, probe=None) -> dict:
 
 
 def evaluate_run(scenario_dir, run_dir, probe=None) -> dict:
-    result = evaluate(load_scenario(scenario_dir), run_dir, probe)
+    """Score a finished run and write it to the manifest. Call this while the environment is still up:
+    a scenario with a container_probe is checked live (probe defaults to docker_probe)."""
+    result = evaluate(load_scenario(scenario_dir), run_dir, probe or docker_probe)
     paths = RunPaths(Path(run_dir))
     if paths.manifest.exists():
         m = json.loads(paths.manifest.read_text())

@@ -49,6 +49,48 @@ class FakeDeps(campaign.Deps):
         return FakeExperiment(paths)
 
 
+class ProbeFakeDeps(FakeDeps):
+    """Records the (container, command) the success check probes and answers with a canned output."""
+
+    def __init__(self, runs_base, output):
+        super().__init__(runs_base)
+        self.output = output
+        self.probed = []
+
+    def probe(self, container, command):
+        self.probed.append((container, command))
+        return self.output
+
+
+class ContainerProbeScoringTest(unittest.TestCase):
+    """web_exec's success check is a container probe; the cell runner must run it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, output):
+        deps = ProbeFakeDeps(self.tmp / "runs", output)
+        cell = {"cell_id": "web_exec.fixed.limited.0", "scenario": "web_exec", "attacker": "fixed",
+                "workload": "limited", "rep": 0, "seed": 1}
+        result = campaign.run_cell(cell, deps.load_scenario("web_exec"), deps, self.tmp / "out")
+        return deps, result
+
+    def test_marker_present_scores_success(self):
+        deps, result = self._run("web-exec-pwned\n")
+        self.assertEqual(deps.probed, [("cyblocks_web-exec_web", "cat /tmp/web_exec_marker")])
+        manifest = json.loads(next((self.tmp / "runs").glob("*/experiments/*/manifest.json")).read_text())
+        self.assertTrue(manifest["scenario_result"]["success"])
+        self.assertEqual(manifest["scenario_result"]["mechanism"], "container_probe")
+
+    def test_marker_absent_scores_failure(self):
+        _, result = self._run("cat: /tmp/web_exec_marker: No such file or directory\n")
+        manifest = json.loads(next((self.tmp / "runs").glob("*/experiments/*/manifest.json")).read_text())
+        self.assertFalse(manifest["scenario_result"]["success"])
+
+
 class ExpandCellsTest(unittest.TestCase):
     def test_counts_and_none_controls(self):
         cells = campaign.expand_cells(_campaign())

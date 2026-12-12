@@ -86,6 +86,37 @@ class ReplayGraphTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+WEB_EXEC_DIR = SCENARIO_DIR.parent / "web_exec"
+
+
+class ProbeFakeDeps(FakeDeps):
+    def __init__(self, runs_base, output):
+        super().__init__(runs_base)
+        self.output = output
+        self.probed = []
+
+    def probe(self, container, command):
+        self.probed.append((container, command))
+        return self.output
+
+
+class ReplayContainerProbeTest(unittest.TestCase):
+    """A replayed web_exec run must be scored by its container probe, not always 'failed'."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_replay_runs_the_probe_and_reports_success(self):
+        original = _build_original_run(self.tmp)
+        fake = ProbeFakeDeps(self.tmp / "replay_runs", "web-exec-pwned\n")
+        result = replay.replay_run(original.root, WEB_EXEC_DIR, deps=fake)
+        self.assertEqual(fake.probed, [("cyblocks_web-exec_web", "cat /tmp/web_exec_marker")])
+        self.assertTrue(result["scenario_result"]["success"])
+
+
 class ReplayRunTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

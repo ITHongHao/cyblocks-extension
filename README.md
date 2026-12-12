@@ -104,6 +104,13 @@ them separately instead:
 uv run python -m backend.api
 ```
 
+The API requires a per-session token (containers you deploy can reach `127.0.0.1:8000` through
+`host.docker.internal`, so Host/Origin checks alone cannot keep them out). `start.sh` and the API
+print an address like `http://localhost:5173/#token=...`; **open the IDE with that address** (the
+token sits in the URL fragment, which is never sent over the network). If you start the API by
+hand, set `CYBLOCKS_API_TOKEN` to choose the token, otherwise one is generated and printed. For
+`curl`, send `Authorization: Bearer <token>`.
+
 This listens on `http://127.0.0.1:8000`. It's a plain stdlib HTTP server (no framework) that
 the frontend talks to for compiling environments/attacks, deploying to Docker, and driving a
 running attack. Make sure Docker Desktop is running before you try to deploy or run anything —

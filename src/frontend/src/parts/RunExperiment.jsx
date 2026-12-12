@@ -12,6 +12,7 @@ const FINAL_STATES = ["COMPLETED", "FAILED", "STOPPED"];
 const REVIEW_MARKER = "[human:reviewer] AWAITING INPUT";
 const ATTACKER = "attacker";
 const POLL_MS = 1500;
+const RUN_KEY = "cyblocksRun";
 const MAX_POLL_FAILURES = 5;
 const SCHEDULE_FIELDS = [["benign_warmup_s", "warmup (s)"], ["cooldown_s", "cooldown (s)"], ["max_duration_s", "max duration (s)"]];
 
@@ -47,6 +48,71 @@ export default function RunExperiment({ open, onClose, files, post, kindOf }) {
   const toggleBenign = (id) =>
     setBenignIds((cur) => cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
 
+  // Poll one run until it ends. Used by Start, and on page load to reattach to a run that was
+  // started before a reload (its id is kept in sessionStorage; the canvases themselves are not).
+  const follow = async (started, live, reattach = false) => {
+    setRun(started);
+    setState("CREATED");
+    setMessage("");
+    const cursors = {};
+    let final = false, failures = 0, seen = false;
+    while (!final) {
+      let s;
+      try {
+        s = await post("/experiment/status", { run_id: started.run_id, cursors });
+      } catch (e) {
+        if (!live()) return;
+        // the API no longer knows this run (restarted); any other failure may pass, so it is retried
+        if (reattach && !seen && /unknown experiment/.test(e.message)) {
+          sessionStorage.removeItem(RUN_KEY);
+          setRun(null); setState(""); setMessage("");
+          return;
+        }
+        failures += 1;
+        if (failures >= MAX_POLL_FAILURES) {
+          setDetached(true);
+          setAwaitingInput(false);
+          setMessage(`Lost the run after ${failures} failed status polls: ${e.message}. It may still be running on the backend; its logs are in the run dir.`);
+          return;
+        }
+        setMessage(`Status failed (${failures}/${MAX_POLL_FAILURES}), retrying: ${e.message}`);
+        await new Promise((r) => setTimeout(r, POLL_MS));
+        continue;
+      }
+      if (!live()) return;
+      seen = true;
+      if (failures) { failures = 0; setMessage(""); }
+      const fresh = {};
+      for (const [actor, a] of Object.entries(s.actors)) {
+        cursors[actor] = a.cursor;
+        fresh[actor] = a.lines;
+        if (actor === ATTACKER && a.lines.length) {
+          const waiting = a.lines[a.lines.length - 1].startsWith(REVIEW_MARKER);
+          setAwaitingInput(waiting);
+          if (waiting) setShown(ATTACKER);           // the Reviewer buttons sit on the attacker's tab
+        }
+      }
+      setLines((prev) => Object.fromEntries(Object.entries(fresh).map(([k, v]) => [k, [...(prev[k] || []), ...v]])));
+      setDone(Object.fromEntries(Object.entries(s.actors).map(([k, a]) => [k, a.done])));
+      setShown((cur) => cur || Object.keys(s.actors)[0] || "");
+      setState(s.state);
+      setSummary(s.manifest_summary);
+      final = FINAL_STATES.includes(s.state);
+      if (final) setMessage("");
+      else await new Promise((r) => setTimeout(r, POLL_MS));
+    }
+    setAwaitingInput(false);
+  };
+
+  useEffect(() => {                                  // reattach after a page reload
+    const saved = sessionStorage.getItem(RUN_KEY);
+    if (!saved) return;
+    const token = {};
+    loop.current = token;
+    follow(JSON.parse(saved), () => loop.current === token, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const start = async () => {
     const token = {};
     loop.current = token;                            // any older loop exits at its next check
@@ -69,50 +135,8 @@ export default function RunExperiment({ open, onClose, files, post, kindOf }) {
     }
     if (!live()) return;
     setStarting(false);
-    setRun(started);
-    setState("CREATED");
-    setMessage("");
-    const cursors = {};
-    let final = false, failures = 0;
-    while (!final) {
-      let s;
-      try {
-        s = await post("/experiment/status", { run_id: started.run_id, cursors });
-      } catch (e) {
-        if (!live()) return;
-        failures += 1;
-        if (failures >= MAX_POLL_FAILURES) {
-          setDetached(true);
-          setAwaitingInput(false);
-          setMessage(`Lost the run after ${failures} failed status polls: ${e.message}. It may still be running on the backend; its logs are in the run dir.`);
-          return;
-        }
-        setMessage(`Status failed (${failures}/${MAX_POLL_FAILURES}), retrying: ${e.message}`);
-        await new Promise((r) => setTimeout(r, POLL_MS));
-        continue;
-      }
-      if (!live()) return;
-      if (failures) { failures = 0; setMessage(""); }
-      const fresh = {};
-      for (const [actor, a] of Object.entries(s.actors)) {
-        cursors[actor] = a.cursor;
-        fresh[actor] = a.lines;
-        if (actor === ATTACKER && a.lines.length) {
-          const waiting = a.lines[a.lines.length - 1].startsWith(REVIEW_MARKER);
-          setAwaitingInput(waiting);
-          if (waiting) setShown(ATTACKER);           // the Reviewer buttons sit on the attacker's tab
-        }
-      }
-      setLines((prev) => Object.fromEntries(Object.entries(fresh).map(([k, v]) => [k, [...(prev[k] || []), ...v]])));
-      setDone(Object.fromEntries(Object.entries(s.actors).map(([k, a]) => [k, a.done])));
-      setShown((cur) => cur || Object.keys(s.actors)[0] || "");
-      setState(s.state);
-      setSummary(s.manifest_summary);
-      final = FINAL_STATES.includes(s.state);
-      if (final) setMessage("");
-      else await new Promise((r) => setTimeout(r, POLL_MS));
-    }
-    setAwaitingInput(false);
+    sessionStorage.setItem(RUN_KEY, JSON.stringify(started));
+    await follow(started, live);
   };
 
   // returns at once; the polling loop keeps going until the run reaches STOPPED

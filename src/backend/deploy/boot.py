@@ -7,6 +7,7 @@
 # "End Experiment" flow stops it (stop_docker_backend). Both are exposed via api_backend so the
 # user only ever runs api_backend.py + `npm run dev` and clicks buttons.
 
+import os
 import platform
 import shutil
 from pathlib import Path
@@ -107,10 +108,16 @@ def ensure_docker_backend_running(log_path: Path | None = None) -> None:
     # other OSes: common.ensure_docker_ready() raises the unsupported-system error.
 
 
-def stop_docker_backend(log_path: Path | None = None) -> None:
+def stop_docker_backend(log_path: Path | None = None) -> bool:
+    """True if a Docker backend was actually stopped."""
     system = platform.system().lower()
     if system == "darwin":
         if _colima_is_the_backend():
             _stop_colima(log_path)
+            return True
     elif system == "linux":
-        _stop_docker_linux(log_path)
+        # the system daemon also runs every other container on the machine: opt in explicitly
+        if os.environ.get("CYBLOCKS_STOP_DOCKER") == "1":
+            _stop_docker_linux(log_path)
+            return True
+    return False

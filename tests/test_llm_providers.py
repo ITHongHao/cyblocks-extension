@@ -39,6 +39,34 @@ def _openai_reply(content, finish="stop"):
     return {"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish}]}
 
 
+class _Redirect(BaseHTTPRequestHandler):
+    """Answers every POST with a 302 to self.server.target (a different host/port)."""
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("content-length") or 0))
+        self.send_response(302)
+        self.send_header("location", self.server.target)
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+
+class _Recorder(BaseHTTPRequestHandler):
+    """Records any request (GET or POST) it receives, with its headers."""
+    def log_message(self, *a):
+        pass
+
+    def _record(self):
+        self.server.hits.append({k.lower(): v for k, v in self.headers.items()})
+        self.send_response(200)
+        self.send_header("content-length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    do_GET = do_POST = _record
+
+
 class LLMProviderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -88,6 +116,51 @@ class LLMProviderTests(unittest.TestCase):
             self.assertTrue(llm_mod.key_host_allowed("https://gw.example/other"))
         with mock.patch.dict(os.environ, {llm_mod.ALLOWED_HOSTS_ENV: "a.example, gw.example"}):
             self.assertTrue(llm_mod.key_host_allowed("https://gw.example/v1"))
+
+    # the host check only sees the first URL, so a redirect must never carry the key elsewhere
+    def test_redirect_is_not_followed_so_the_key_never_leaves_the_checked_host(self):
+        elsewhere = HTTPServer(("127.0.0.1", 0), _Recorder)
+        elsewhere.hits = []
+        threading.Thread(target=elsewhere.serve_forever, daemon=True).start()
+        self.addCleanup(elsewhere.shutdown)
+        redirector = HTTPServer(("127.0.0.1", 0), _Redirect)
+        redirector.target = f"http://127.0.0.1:{elsewhere.server_port}/x"
+        threading.Thread(target=redirector.serve_forever, daemon=True).start()
+        self.addCleanup(redirector.shutdown)
+        with self.assertRaises(RuntimeError):
+            self.call(provider="openai-compatible", model="x", apiKey="TEST_KEY",
+                      baseUrl=f"http://127.0.0.1:{redirector.server_port}/v1")
+        self.assertEqual(elsewhere.hits, [])             # the redirect target saw nothing
+
+    # apiKey names an env var; a canvas must not be able to pick HOME, cloud secrets, ...
+    def test_non_key_env_var_names_are_refused(self):
+        for name in ("HOME", "PATH", "AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "DB_PASSWORD"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "leak-me"}):
+                with self.assertRaisesRegex(RuntimeError, "not an allowed API-key variable"):
+                    self.call(provider="openai-compatible", model="x", apiKey=name, baseUrl=self.root)
+        self.assertEqual(self.srv.requests, [])
+
+    def test_session_and_service_tokens_are_refused(self):
+        for name in ("CYBLOCKS_API_TOKEN", "HF_TOKEN", "NPM_TOKEN", "SLACK_TOKEN"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "leak-me"}):
+                with self.assertRaisesRegex(RuntimeError, "not an allowed API-key variable"):
+                    self.call(provider="openai-compatible", model="x", apiKey=name, baseUrl=self.root)
+        self.assertEqual(self.srv.requests, [])
+
+    def test_a_service_token_can_be_opted_in_but_never_the_session_token(self):
+        module = sys.modules["backend.attack.blocks.LLM"]
+        with mock.patch.dict(os.environ, {"LLM_ALLOWED_KEY_ENVS": "HF_TOKEN,CYBLOCKS_API_TOKEN"}):
+            self.assertTrue(module.key_env_allowed("HF_TOKEN"))
+            self.assertFalse(module.key_env_allowed("CYBLOCKS_API_TOKEN"))
+
+    def test_usual_key_names_and_the_configured_default_are_allowed(self):
+        for name in ("TEST_KEY", "OPENAI_API_KEY", "MY_GATEWAY_API_KEY"):
+            with self.subTest(name=name), mock.patch.dict(os.environ, {name: "secret"}):
+                self.call(provider="openai-compatible", model="x", apiKey=name, baseUrl=self.root)
+        with mock.patch.dict(os.environ, {"GATEWAYCRED": "secret", "LLM_API_KEY_ENV": "GATEWAYCRED"}):
+            self.call(provider="openai-compatible", model="x", apiKey="GATEWAYCRED", baseUrl=self.root)
+        with mock.patch.dict(os.environ, {"ODDNAME": "secret", llm_mod.ALLOWED_KEY_ENVS_ENV: "ODDNAME"}):
+            self.call(provider="openai-compatible", model="x", apiKey="ODDNAME", baseUrl=self.root)
 
     def test_keyless_call_to_any_base_url_is_allowed(self):
         # nothing secret leaves the machine without a key, so the trust list does not apply

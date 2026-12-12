@@ -412,12 +412,16 @@ _experiments: dict[str, Experiment] = {}
 _current: Experiment | None = None
 
 
+class ExperimentRunning(common.Busy):
+    """Only one experiment at a time."""
+
+
 def start_experiment(env, attacker=None, benign=(), schedule=None, reset_env=False, canaries=True, deps=None,
                      on_event=None) -> Experiment:
     global _current
     with _lock:
         if _current is not None and not _current.done:
-            raise RuntimeError(f"experiment {_current.run_id} is still running (state {_current.state}); stop it first")
+            raise ExperimentRunning(f"experiment {_current.run_id} is still running (state {_current.state}); stop it first")
         exp = Experiment(env, attacker=attacker, benign=benign, schedule=schedule, reset_env=reset_env,
                          canaries=canaries, deps=deps, on_event=on_event)
         _experiments[exp.run_id] = exp

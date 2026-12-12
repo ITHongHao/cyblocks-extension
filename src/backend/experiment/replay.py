@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 
+from backend import common
 from backend.experiment import orchestrator
 from backend.experiment.context import parse_iso
 from backend.experiment.manifest import Manifest
@@ -102,7 +103,7 @@ def replay_run(run_dir, scenario_dir, deps=None, out_dir=None) -> dict:
     manifest.replay_of = original_run_id
     manifest.write(new_paths.manifest)
 
-    result = check.evaluate_run(scenario_dir, new_paths.root)
+    result = check.evaluate_run(scenario_dir, new_paths.root, probe=getattr(deps, "probe", None))
     return {"run_id": exp.run_id, "replay_of": original_run_id, "scenario_result": result}
 
 
@@ -118,4 +119,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    common.load_cyblocks_env()
     sys.exit(main())

@@ -9,6 +9,7 @@ import signal
 import sys
 from pathlib import Path
 
+from backend import common
 from . import orchestrator
 
 
@@ -66,4 +67,5 @@ def main(argv=None, deps=None) -> int:
 
 
 if __name__ == "__main__":
+    common.load_cyblocks_env()
     sys.exit(main())

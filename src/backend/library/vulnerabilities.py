@@ -7,6 +7,8 @@
 # Recipes live in the sibling `vulnerabilities.json` data file (so non-Python folks can add vulns
 # without touching code); this module loads + registers them automatically at import time.
 
+import base64
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -73,14 +75,27 @@ def list_vulnerabilities() -> list[dict[str, Any]]:
     ]
 
 
+_PLAIN_TAG = re.compile(r"[A-Za-z0-9._:+-]+")
+
+
+def marker_line(tag) -> str:
+    # The tag comes from the canvas (the block's CVE or name), so anything that is not a plain
+    # identifier travels as base64 and cannot break out of the RUN line.
+    text = str(tag)
+    if _PLAIN_TAG.fullmatch(text):
+        source = f"echo '{text}'"
+    else:
+        source = f"echo {base64.b64encode((text + chr(10)).encode()).decode()} | base64 -d"
+    return f"RUN mkdir -p /etc/cyblocks && {source} >> /etc/cyblocks/vulnerabilities"
+
+
 def render_for_host(vuln: Vulnerability) -> list[str]:
     # The single entry point compiler/render.py calls per vuln on a host. Registered names get their
     # real recipe; unknown names fall back to a marker file under /etc/cyblocks (legacy behavior),
     # so an unrecognized vuln never breaks a build -- it just isn't "realized".
     if vuln.get("name") in LIBRARY:
         return render_vulnerability(vuln)
-    tag = vuln.get("cve") or vuln.get("name") or "unknown"
-    return [f"RUN mkdir -p /etc/cyblocks && echo '{tag}' >> /etc/cyblocks/vulnerabilities"]
+    return [marker_line(vuln.get("cve") or vuln.get("name") or "unknown")]
 
 
 # ---------------------------------------------------------------------------
@@ -98,7 +113,7 @@ def _make_render(entry: dict[str, Any]) -> Callable[[Vulnerability], list[str]]:
 
     def render_for(vuln: Vulnerability) -> list[str]:
         tag = vuln.get("cve") or default_cve or vuln.get("name") or entry["name"]
-        return lines + [f"RUN mkdir -p /etc/cyblocks && echo '{tag}' >> /etc/cyblocks/vulnerabilities"]
+        return lines + [marker_line(tag)]
 
     return render_for
 

@@ -45,7 +45,10 @@ API SPEC
 
 Run:  uv run python -m backend.api     (listens on http://127.0.0.1:8000)
 """
+import hmac
 import json
+import os
+import secrets
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -76,6 +79,7 @@ HOST, PORT = "127.0.0.1", 8000
 
 def _stream_attack(job_id: str) -> None:
     env = dict(os.environ, PYTHONUNBUFFERED="1")#rather than printing the output we copy the env and give it to the child process
+    env.pop("CYBLOCKS_API_TOKEN", None)
     #we execute main.py here
     #we run the compiled runs/attack/main.py with this interpreter (the venv that has
     #backend installed) but [RUN]/[FOUND] lines arrive live instead of all at the end
@@ -133,13 +137,41 @@ def do_quit_attacker(raw_env: dict) -> dict:
     dsl = to_dsl(raw_env)
     return attacker.quit_attacker(dsl, docker=common.docker_bin())
     
+def _project_of(payload: dict) -> str:
+    if "project" not in payload:
+        return common.project_name_from_ide_dict(to_dsl(payload))
+    project = payload["project"]
+    # it becomes a path under runs/ and part of container names, so only a name we could have made
+    if not isinstance(project, str) or project != common.slugify(project):
+        raise ValueError(f"invalid project name {str(project)[:40]!r}: lowercase letters, digits and - only")
+    return project
+
+
+def _cyblocks_containers() -> list[str] | None:
+    """Names of all cyblocks containers, running or not; None if Docker cannot be asked."""
+    proc = common.run([common.docker_bin(), "ps", "-a", "--filter", "name=cyblocks_",
+                       "--format", "{{.Names}}"], capture=True, check=False)
+    return sorted(proc.stdout.split()) if proc.returncode == 0 else None
+
+
 def do_quit(payload: dict) -> dict:
     # Accept {"project": "..."} or a full env; tear the project's stack down.
-    project = payload["project"] if "project" in payload else common.project_name_from_ide_dict(to_dsl(payload))
+    project = _project_of(payload)
     compose = common.build_dir(project) / "docker-compose.yaml"
     common.configure_docker_cli_environment()
+    before = _cyblocks_containers()
+    # the attacker is a separate container on the project network: remove it first, otherwise it
+    # survives "End Environment" and keeps the network from being removed
+    attacker_name = f"cyblocks_{project}_{attacker.ATTACKER_ID}"
+    common.run([common.docker_bin(), "rm", "-f", attacker_name], capture=True, check=False)
     common.run([common.docker_bin(), "compose", "-f", str(compose), "down"], capture=True, check=False)
-    return {"project": project, "status": "down"}
+    # say what actually went: ending a tab that was never deployed removes nothing
+    remaining = _cyblocks_containers()
+    removed = None
+    if before is not None and remaining is not None:
+        removed = [n for n in before if n.startswith(f"cyblocks_{project}_") and n not in remaining]
+    return {"project": project, "status": "down", "removed": removed, "remaining": remaining}
+
 
 def do_run_attack(payload: dict) -> dict:
     # main.py must already be on disk (compile-attack writes it)
@@ -193,12 +225,13 @@ def do_end(payload: dict) -> dict:
     # "End Experiment": tear the stack down (compose down) AND stop the docker backend (Colima on
     # macOS / docker service on Linux). Deploy lazily restarts it next time. Tolerant of a missing
     # stack (e.g. nothing was deployed / backend never started) -- we still stop the backend.
+    if "project" in payload:
+        _project_of(payload)          # a bad name is refused, not "tolerated"
     try:
         result = do_quit(payload)
     except Exception as exc:
         result = {"status": "down", "quit_error": str(exc)}
-    boot.stop_docker_backend()
-    result["backend"] = "stopped"
+    result["backend"] = "stopped" if boot.stop_docker_backend() else "running"
     return result
 
 
@@ -326,14 +359,39 @@ def host_allowed(host) -> bool:
     return _hostname(host or "") in _LOCAL_HOSTNAMES
 
 
+# Per-session secret. A container reaches this API as 127.0.0.1 and can send any Host/Origin header,
+# so those checks cannot tell it from the IDE; this token can, because only the browser learns it
+# (main() prints a URL with the token in the fragment, which is never sent over the network).
+# None = no check (library/test use); main() always sets it.
+API_TOKEN = None
+MAX_BODY_BYTES = 64 * 1024 * 1024    # canvases are small; this only stops absurd uploads
+READ_TIMEOUT_S = 60                 # a client that stalls mid-request must not hold a thread forever
+
+
+def token_ok(header) -> bool:
+    if API_TOKEN is None:
+        return True
+    scheme, _, supplied = (header or "").partition(" ")
+    return scheme.lower() == "bearer" and hmac.compare_digest(supplied.strip().encode(), API_TOKEN.encode())
+
+
 class Handler(BaseHTTPRequestHandler):
+    timeout = READ_TIMEOUT_S     # socket timeout for reading the request
+
     def _cors(self) -> None:
         origin = self.headers.get("Origin")
         if origin and origin_allowed(origin):                        # echo only a local origin
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+    def _refuse_untokened(self) -> bool:
+        if token_ok(self.headers.get("Authorization")):
+            return False
+        self._send(401, {"error": "unauthorized: open the IDE with the URL that start.sh / the API printed "
+                                  "(it carries the session token)"})
+        return True
 
     def _refuse_foreign(self, require_json=False) -> bool:
         # True (and a 403 sent) when the request does not come from this machine's IDE.
@@ -371,6 +429,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/health":
             self._send(200, {"status": "ok"})
+        elif self._refuse_untokened():
+            return
         elif self.path == "/vulnerabilities":
             self._send(200, vulnerabilities.list_vulnerabilities())
         elif self.path == "/experiment/runs":
@@ -381,16 +441,42 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": f"unknown endpoint {self.path}"})
 
     def do_POST(self) -> None:
+        if self._refuse_foreign(require_json=True) or self._refuse_untokened():
+            return
         handler = POST_ROUTES.get(self.path)
         if handler is None:
             self._send(404, {"error": f"unknown endpoint {self.path}"})
             return
-        if self._refuse_foreign(require_json=True):
-            return
         try:
             length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            length = -1
+        if length < 0:
+            self._send(400, {"error": "bad Content-Length"})
+            return
+        if length > MAX_BODY_BYTES:
+            self._send(413, {"error": f"request body over {MAX_BODY_BYTES} bytes"})
+            return
+        try:
             payload = json.loads(self.rfile.read(length) or b"{}")
+        except (ValueError, RecursionError) as exc:
+            self._send(400, {"error": f"body is not valid JSON: {exc}"})
+            return
+        if not isinstance(payload, dict):
+            self._send(400, {"error": "body must be a JSON object"})
+            return
+        try:
             self._send(200, handler(payload))
+        except common.Busy as exc:
+            self._send(409, {"error": str(exc)})
+        except ValueError as exc:                        # a value the request should not have carried
+            self._send(400, {"error": str(exc)})
+        except KeyError as exc:
+            key = str(exc.args[0]) if exc.args else ""
+            if key.isidentifier():                       # payload["job_id"] on a body without one
+                self._send(400, {"error": f"missing field {key!r}"})
+            else:                                        # e.g. "unknown experiment <id>"
+                self._send(500, {"error": str(exc)})
         except Exception as exc:
             # the traceback goes to the API's own terminal; the client only gets the message
             print(f"cyblocks api: {self.path} failed\n{traceback.format_exc()}", file=sys.stderr, flush=True)
@@ -428,11 +514,21 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="backend.api")
     ap.add_argument("--port", type=int, default=PORT)
     port = ap.parse_args(argv).port
+    common.load_cyblocks_env()
+    global API_TOKEN
+    API_TOKEN = os.environ.get("CYBLOCKS_API_TOKEN", "").strip() or secrets.token_urlsafe(24)
+    try:
+        # bind first: if another API already owns the port, its live runs are not ours to mark abandoned
+        server = ThreadingHTTPServer((HOST, port), Handler)
+    except OSError as exc:
+        print(f"cyblocks api: cannot listen on {HOST}:{port} ({exc.strerror or exc}); "
+              f"is another API already running? Use --port to pick another.", file=sys.stderr, flush=True)
+        raise SystemExit(1)
     mark_abandoned()          # runs left "running" by a previous API process
     sweep_leftover_collectors()
-    server = ThreadingHTTPServer((HOST, port), Handler)
     signal.signal(signal.SIGTERM, _sigterm_to_interrupt)
     print(f"cyblocks api listening on http://{HOST}:{port}", flush=True)
+    print(f"open the IDE at http://localhost:5173/#token={API_TOKEN}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

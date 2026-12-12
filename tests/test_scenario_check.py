@@ -86,5 +86,25 @@ class SuccessCheckTest(unittest.TestCase):
         self.assertEqual(manifest["scenario_result"], result)
 
 
+class DockerProbeTest(unittest.TestCase):
+    def test_returns_container_output(self):
+        import subprocess
+        seen = {}
+
+        def runner(argv, **kw):
+            seen["argv"] = argv
+            return subprocess.CompletedProcess(argv, 0, stdout=b"web-exec-pwned\n", stderr=b"")
+
+        out = check.docker_probe("cyblocks_web-exec_web", "cat /tmp/web_exec_marker", runner=runner)
+        self.assertIn("web-exec-pwned", out)
+        self.assertIn("cyblocks_web-exec_web", seen["argv"])
+
+    def test_missing_docker_or_container_scores_as_no_output(self):
+        def runner(argv, **kw):
+            raise FileNotFoundError("docker")
+
+        self.assertEqual(check.docker_probe("c", "true", runner=runner), "")
+
+
 if __name__ == "__main__":
     unittest.main()

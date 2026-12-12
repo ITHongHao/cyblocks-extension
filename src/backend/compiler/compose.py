@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,18 @@ from .dsl import to_dsl
 #       first is so they can claim a fixed address per subnet before hosts/gateways are chosen.
 
 
+MAX_NAME = 63     # a container hostname label; longer names also overflow build-directory file names
+
+
+def _check_name_lengths(env: Env) -> None:
+    hosts = [h for net in env.get("networks", []) for sub in net.get("subnets", []) for h in sub.get("hosts", [])]
+    for kind, items in (("environment", [env]), ("router", env.get("routers", [])), ("host", hosts)):
+        for item in items:
+            name = str(item.get("name", ""))
+            if len(name) > MAX_NAME:
+                raise ValueError(f"{kind} name is too long ({len(name)} characters, at most {MAX_NAME}): {name[:30]}...")
+
+
 def build_compose(env: Env) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     # Order: payloads -> routers -> networks -> hosts (see header note for why).
     # Assumes build_networks returns {"key","cidr","gateway"} and build_host_service /
@@ -35,6 +48,7 @@ def build_compose(env: Env) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     #     need no Dockerfile). Plan item shape:
     #       {"slug": slug, "type": "host", "image": host["image"], "payloads": p}
     #   - routers get a plan item too (build context for the NAT entrypoint).
+    _check_name_lengths(env)
     payloads = bind_payloads(env)
     compose_dict: dict[str, Any] = {
         "name": f"cyblocks_{common.project_name_from_ide_dict(env)}",
@@ -55,6 +69,9 @@ def build_compose(env: Env) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             "driver": "bridge",
             "ipam": {"config": [{"subnet": network["cidr"], "gateway": network["gateway"]}]},
         }
+        if os.environ.get("CYBLOCKS_ISOLATE_NETWORKS") == "1":
+            # no route out: containers cannot reach the internet or the host (host.docker.internal)
+            compose_dict["networks"][network["key"]]["internal"] = True
 
     # 3) Hosts last (nested networks -> subnets -> hosts; must avoid router IPs).
     for network in env["networks"]:
@@ -101,4 +118,5 @@ def run_compile(env_path: str | None = None):
 
 
 if __name__ == "__main__":
+    common.load_cyblocks_env()
     run_compile(sys.argv[1] if len(sys.argv) > 1 else None)

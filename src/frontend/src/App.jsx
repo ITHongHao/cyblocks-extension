@@ -1,7 +1,7 @@
 import './App.css'
 import { ReactFlow, Background, Controls, applyNodeChanges , addEdge ,applyEdgeChanges} from '@xyflow/react' //so we can use the react flow components in our app like the canvas, background and controls
 import '@xyflow/react/dist/style.css'
-import { useState, useEffect } from 'react'; //so we can manage the taps and switch between them 
+import { useState, useEffect, useRef } from 'react'; //so we can manage the taps and switch between them 
 //we have different node types with differnt functionality that is imported from the parts files 
 import HostNode from './parts/HostNode';
 import AllNodes from './parts/AllNodes';
@@ -58,7 +58,6 @@ const styleEdge = (edge) => {
     return {
       ...edge,
       style: { stroke: "#9aa0aa", strokeWidth: 2 },
-      markerEnd: { type: "", color: "#9aa0aa", width: 18, height: 18 },
     };
   }
 
@@ -68,7 +67,6 @@ const styleEdge = (edge) => {
   return {
     ...edge,
     style: { stroke: color, strokeWidth: 2 },
-    markerEnd: { type: "", color, width: 18, height: 18 },
     animated: kind === "vulnerability",
   };
 };
@@ -85,7 +83,11 @@ const [openMenu, setOpenMenu] = useState(null);   //  our current drop down menu
 const toggleMenu = (name) => setOpenMenu((cur) => (cur === name ? null : name));
 const [selectedId, setSelectedId] = useState(null);
 const activeFile = files.find((f) => f.id === activeId);
-const nodes = activeFile ? activeFile.nodes : []; //this will get the nodes of the active file, if there is no active file it will return an empty array, we will use this to show the nodes on the canvas based on the active file
+//the Environment tab the user last worked on: Deploy/End/Attacker actions use it when an Agent tab is active
+const lastEnvIdRef = useRef(null);
+if (activeFile?.type === "environment") lastEnvIdRef.current = activeFile.id;
+const nodes = activeFile ? activeFile.nodes : [];
+useEffect(() => { setSelectedId(null); }, [activeId]);   // the inspector must not follow you to another tab //this will get the nodes of the active file, if there is no active file it will return an empty array, we will use this to show the nodes on the canvas based on the active file
 const selectedNode = nodes.find((n) => n.id === selectedId);
 const edges = activeFile ? activeFile.edges : [];
 const [dialog, setDialog] = useState(null); //state of the popup window for connction type 
@@ -117,6 +119,12 @@ const [runOpen, setRunOpen] = useState(false);              // Run Experiment v2
 const [genEnvId, setGenEnvId] = useState(null);             // env tab "Generate benign users" is open for
 const [hostEnvId, setHostEnvId] = useState("");             // env tab the inspector takes host/user names from
 const [flow, setFlow] = useState(null);                     // React Flow instance (viewport for Export/Import Canvas)
+const [fitRequest, setFitRequest] = useState(0);            // bumped when a canvas is replaced in place
+useEffect(() => {                         // fit a newly opened / replaced canvas into view, not a first dropped block
+  if (!flow) return;
+  const t = setTimeout(() => { if (flow.getNodes().length) flow.fitView({ padding: 0.15, duration: 0 }); }, 80);
+  return () => clearTimeout(t);
+}, [flow, activeId, fitRequest]);
 
 //filling in our service and vulnaribilities catalog from our backend on the first laod 
 useEffect(() => {
@@ -133,6 +141,11 @@ useEffect(() => {
 //when we drag and drop we store the value of blocks into state and we return that then after droping them 
 //anything above the return are out state and helper functions and cacluated values that we will use in our app, 
 //anything inside the return is what we will render on the page
+//a failed deploy returns the whole docker build log; the cause is at the end, the rest goes to the console
+const lastLines = (text, n = 12) => {
+  const lines = String(text).split("\n");
+  return lines.length <= n ? String(text) : "…(full log in the browser console)\n" + lines.slice(-n).join("\n");
+};
 const newFile = (type) => {
   const count = files.filter((f) => f.type === type).length + 1;
   const name = (type === "environment" ? "Env " : "Agent ") + count;   // "attacker" tabs are shown as Agent tabs
@@ -350,6 +363,17 @@ const findNode = (id) => nodes.find((n) => n.id === id);
 //parts/importExport.js so the experiment payloads and imports reuse them)
 const buildEnvFrom = (file) => envJsonFrom(file, (from, to) => connectionKind(from, to).type);
 const buildEnv = () => buildEnvFrom(activeFile);
+//Deploy / End / Attacker menu actions always target an Environment tab: from an Agent tab they used
+//to send the agent graph as if it were an environment (the "'from'" error). null = no Environment tab.
+const buildActionEnv = () => {
+  const file = activeFile?.type === "environment" ? activeFile
+    : files.find((f) => f.id === lastEnvIdRef.current) || files.find((f) => f.type === "environment");
+  if (!file) {
+    alert("Open an Environment tab first.");
+    return null;
+  }
+  return buildEnvFrom(file);
+};
 const buildAttack = () => buildAttackFrom(activeFile);
 
 const exportAttack = () => downloadJSON(`${activeFile.name}-attack.json`, buildAttack());
@@ -419,11 +443,13 @@ const openGeneratedGraphs = (res, envChanged) => {
 
 //post to teh backend to tear down the atatcker continer 
 async function quitAttacker() {
+  const env = buildActionEnv();
+  if (!env) return;
   try {
     const res = await fetch("http://127.0.0.1:8000/quit-attacker", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildEnv()),
+      body: JSON.stringify(env),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "attacker teardown failed");
@@ -545,7 +571,9 @@ const compileAttack = async () => {
 //we use this after "deploy env" is pressed 
 //first build our dsl by passing out falt env to the docker builder and get our neasted dsl and post it to backend
 const runEnvironment = async () => {
-  const dsl = buildDockerDsl(buildEnv());
+  const env = buildActionEnv();
+  if (!env) return;
+  const dsl = buildDockerDsl(env);
   try {
     const res = await fetch("http://127.0.0.1:8000/deploy", {//HTTP request to URL and wait for the backend to reply ( it waits for the whole deploying to finish)
       method: "POST",
@@ -555,7 +583,7 @@ const runEnvironment = async () => {
     //reporting back the deployment status 
     const data = await res.json();//the respons we get back from the backend 
     if (!res.ok) {
-      alert("Deploying failed: " + (data.error || res.status));
+      alert("Deploying failed: " + lastLines(data.error || res.status));
       console.error(data.error);
       return;
     }
@@ -594,9 +622,10 @@ const runExperiment = async () => {
     setExpStage("Running attack…");
     const { job_id } = await post("/run-attack", {});
     setExpJobId(job_id);
-    let cursor = 0, done = false;
+    let cursor = 0, done = false, returncode = 0;
     while (!done) {
       const s = await post("/attack-status", { job_id, cursor });
+      returncode = s.returncode;
       if (s.lines.length) {
         setExpLines((prev) => [...prev, ...s.lines]);
         // Human(Reviewer) prints this marker right before it starts waiting on a decision --
@@ -607,7 +636,7 @@ const runExperiment = async () => {
       cursor = s.cursor; done = s.done;
       if (!done) await new Promise((r) => setTimeout(r, 1500));
     }
-    setExpStage("Finished");
+    setExpStage(returncode ? `Failed (exit code ${returncode}) -- see the output below` : "Finished");
     setAwaitingInput(false);
   } catch (e) {
     setExpStage("Error: " + e.message);
@@ -633,10 +662,22 @@ const answerReview = async (value) => {
 };
 
 
+// report what the backend really removed: the active tab may not be the deployed environment
+const endMessage = ({ project, removed, remaining }) => {
+  if (!removed) return `Sent the stop command for "${project}", but Docker could not be asked what is still running.`;
+  const lines = [removed.length
+    ? `Environment "${project}" stopped: removed ${removed.length} container(s).`
+    : `Nothing was removed: "${project}" has no containers.`];
+  if (remaining.length) lines.push(`Still present: ${remaining.join(", ")}. To remove them, open that environment's tab and End it.`);
+  return lines.join("\n");
+};
+
 // tears down the running stack and tear down the docker backend 
 // The backend lazily restarts on the next Run Environment.
 const endExperiment = async () => {
-  const dsl = buildDockerDsl(buildEnv());
+  const env = buildActionEnv();
+  if (!env) return;
+  const dsl = buildDockerDsl(env);
   try {
     const res = await fetch("http://127.0.0.1:8000/quit", {
       method: "POST",
@@ -649,7 +690,7 @@ const endExperiment = async () => {
       console.error(data.error);
       return;
     }
-    alert("Experiment ended (stack down, docker backend stopped).");
+    alert(endMessage(data));
     console.log("end state:", data);
   } catch (err) {
     alert("Could not reach backend at :8000 — is backend running?");
@@ -658,11 +699,13 @@ const endExperiment = async () => {
 };
 //giving the option to deploy the attcaker alone 
 async function runAttacker() {
+  const env = buildActionEnv();
+  if (!env) return;
   try {
     const res = await fetch("http://127.0.0.1:8000/deploy-attacker", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(buildEnv()),
+      body: JSON.stringify(env),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "attacker deploy failed");
@@ -691,15 +734,25 @@ const toggleCfOut = (nodeId, handle) => {
 
 //Just laoding examples of environmets + one atatcker system to test compilation and attck systems faster 
 //Builders live in ./parts/demos where the wrappers apply a chosen demo to the active file(moved to make readability eaiser)
-const applyDemo = ({ nodes, edges }) => {
-  setActiveNodes(() => nodes);
-  setActiveEdges(() => edges);
+//A demo never overwrites a canvas of the other kind: it goes to the active tab if that fits, else to an
+//empty tab of the right kind, else to a new one
+const applyDemo = ({ nodes, edges }, type) => {
+  const target = activeFile?.type === type ? activeFile
+    : files.find((f) => f.type === type && f.nodes.length === 0);
+  if (target) {
+    setFiles((current) => current.map((f) => (f.id === target.id ? { ...f, nodes, edges } : f)));
+    setActiveId(target.id);
+  } else {
+    const count = files.filter((f) => f.type === type).length + 1;
+    setActiveId(openTab({ name: (type === "environment" ? "Env " : "Agent ") + count, type, nodes, edges }));
+  }
+  setFitRequest((n) => n + 1);
 };
-const loadDemoEnvironment  = () => applyDemo(demoThreeSubnet({ makeLabel }));
-const loadDemoSingleSubnet = () => applyDemo(demoSingleSubnet({ makeLabel }));
-const loadDemoSixHost      = () => applyDemo(demoSixHost({ makeLabel }));
-const loadDemoAttack       = () => applyDemo(demoMiniIncalmoAttack({ attackerBlockStyles, attackerBlockProperties, AGENT_CF, toggleCfOut }));
-const loadDemoPentestGpt   = () => applyDemo(demoPentestGptAttack({ attackerBlockStyles, attackerBlockProperties, AGENT_CF, toggleCfOut }));
+const loadDemoEnvironment  = () => applyDemo(demoThreeSubnet({ makeLabel }), "environment");
+const loadDemoSingleSubnet = () => applyDemo(demoSingleSubnet({ makeLabel }), "environment");
+const loadDemoSixHost      = () => applyDemo(demoSixHost({ makeLabel }), "environment");
+const loadDemoAttack       = () => applyDemo(demoMiniIncalmoAttack({ attackerBlockStyles, attackerBlockProperties, AGENT_CF, toggleCfOut }), "attacker");
+const loadDemoPentestGpt   = () => applyDemo(demoPentestGptAttack({ attackerBlockStyles, attackerBlockProperties, AGENT_CF, toggleCfOut }), "attacker");
 //the office demo opens its own env tab: the tab name "Office Demo" is the project name (office-demo)
 const loadDemoOffice = () => {
   const same = files.find((f) => f.type === "environment" && f.name === "Office Demo");
@@ -1064,7 +1117,11 @@ return (
       </div>
       {/* keept teh run and clear outside the menu to amke it eaiser to find them */}
       <button className="Primary" onClick={() => setRunOpen(true)}>▶ Run Experiment</button>
-      <button className="Danger" onClick={() => setActiveNodes(() => [])}>Clear canvas</button>
+      <button className="Danger" onClick={() => {      // canvases are not saved: ask first
+        if (!nodes.length || !window.confirm("Remove every block on this canvas? This cannot be undone.")) return;
+        setActiveNodes(() => []);
+        setActiveEdges(() => []);
+      }}>Clear canvas</button>
     </div>
 
      <div className="Toolbar">

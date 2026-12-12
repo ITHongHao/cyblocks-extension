@@ -214,6 +214,7 @@ class WaitUntilStartedTest(unittest.TestCase):
                     mock.patch.object(deploy_docker.boot, "ensure_docker_backend_running"), \
                     mock.patch.object(deploy_docker.common, "ensure_docker_ready", return_value="docker"), \
                     mock.patch.object(deploy_docker.common, "run"), \
+                    mock.patch.object(deploy_docker.preflight, "check_subnets"), \
                     mock.patch.object(deploy_docker, "wait_until_started",
                                       return_value={"cyblocks_p_db": "container is not running"}):
                 state = deploy_docker.deploy({"name": "p"}, docker="docker", project_override=None)

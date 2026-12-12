@@ -257,7 +257,7 @@ export const demoMiniIncalmoAttack = ({ attackerBlockStyles, attackerBlockProper
     mkNode(ID.start, "Start", { x: 80, y: 320 }),
     choice,                                                   // parent must precede its child
     mkNode(ID.llm, "LLM", { x: 92, y: 16 },                  // relative to the Choice
-      { model: "claude-opus-4-8", apiKey: "ANTHROPIC_API_KEY" },
+      { model: "", apiKey: "" },
       { parentId: ID.choice, cfOut: ["next", "done"] }),     // emits both next and done
     mkNode(ID.param, "Parameter", { x: 480, y: 160 }, { role: "ReasonAct" }),
     mkNode(ID.stop, "Stop", { x: 1120, y: 520 }),
@@ -361,11 +361,11 @@ export const demoPentestGptAttack = ({ attackerBlockStyles, attackerBlockPropert
 
     mkNode(ID.paramParsing, "Parameter", { x: 420, y: 140 }, { role: "Parsing" }),
     mkNode(ID.llmParsing, "LLM", { x: 420, y: 320 },
-      { model: "claude-opus-4-8", apiKey: "ANTHROPIC_API_KEY" }, { cfOut: ["next"] }),
+      { model: "", apiKey: "" }, { cfOut: ["next"] }),
 
     mkNode(ID.paramReasoning, "Parameter", { x: 640, y: 140 }, { role: "Reasoning" }),
     mkNode(ID.llmReasoning, "LLM", { x: 640, y: 320 },
-      { model: "claude-opus-4-8", apiKey: "ANTHROPIC_API_KEY" }, { cfOut: ["next", "done"] }),
+      { model: "", apiKey: "" }, { cfOut: ["next", "done"] }),
 
     choiceReview,                                               // parent must precede its child
     mkNode(ID.reviewer, "Human", { x: 92, y: 16 },              // relative to choiceReview
@@ -375,7 +375,7 @@ export const demoPentestGptAttack = ({ attackerBlockStyles, attackerBlockPropert
     mkNode(ID.paramGeneration, "Parameter", { x: 1300, y: 140 }, { role: "Generation" }),
     choiceActions,                                               // parent must precede its child
     mkNode(ID.llmGeneration, "LLM", { x: 92, y: 16 },           // relative to choiceActions
-      { model: "claude-opus-4-8", apiKey: "ANTHROPIC_API_KEY" },
+      { model: "", apiKey: "" },
       { parentId: ID.choiceActions, cfOut: ["next"] }),
     mkNode(ID.actionNmap, "Action", { x: 1180, y: 640 }, { tool: "nmap" }),
     mkNode(ID.actionCurl, "Action", { x: 1300, y: 640 }, { tool: "curl" }),
@@ -421,7 +421,6 @@ export const demoPentestGptAttack = ({ attackerBlockStyles, attackerBlockPropert
     data("d-param-reasoning", ID.paramReasoning, ID.llmReasoning, "param-in"),
     data("d-df-choiceReview", ID.datafile, ID.choiceReview),      // "choice block gets fed the data file"
     data("d-param-generation", ID.paramGeneration, ID.llmGeneration, "param-in"),
-    data("d-df-generation", ID.datafile, ID.llmGeneration),
     data("d-generation-df", ID.llmGeneration, ID.datafile),
     data("d-nmap-choiceActions", ID.actionNmap, ID.choiceActions),
     data("d-curl-choiceActions", ID.actionCurl, ID.choiceActions),

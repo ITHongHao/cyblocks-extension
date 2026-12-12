@@ -177,6 +177,13 @@ class RecordsTest(unittest.TestCase):
         self.assertGreaterEqual(len(good), len(raw) - 1)       # at most the in-flight line is torn
         self.assertEqual([r["seq"] for r in good], list(range(1, len(good) + 1)))
 
+class ActorEnvTest(unittest.TestCase):
+    def test_actors_do_not_inherit_the_api_session_token(self):
+        env = context.actor_env(Path("/tmp/r"), "a", "attacker", "p",
+                                base={"CYBLOCKS_API_TOKEN": "secret", "HOME": "/h"})
+        self.assertNotIn("CYBLOCKS_API_TOKEN", env)
+        self.assertEqual(env["HOME"], "/h")
+
 
 if __name__ == "__main__":
     unittest.main()

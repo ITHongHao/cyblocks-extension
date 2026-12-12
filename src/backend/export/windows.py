@@ -109,8 +109,20 @@ def find_runs(paths):
         if (p / "manifest.json").exists():
             runs.append(p)
         else:
-            runs += [d for d in sorted(p.glob("*/experiments/*")) if (d / "labels.jsonl").exists()]
+            runs += [d for d in sorted(p.glob("*/experiments/*"))
+                     if (d / "labels.jsonl").exists() and _is_campaign_run(d)]
     return runs
+
+
+def _is_campaign_run(run_dir):
+    """Scanning a runs/ tree must not pull in hand-started runs: they carry no scenario/condition,
+    so their windows would land in an unnamed condition of the dataset."""
+    try:
+        m = json.loads((run_dir / "manifest.json").read_text())
+    except (OSError, ValueError):
+        return False
+    cond = m.get("condition") or {}
+    return bool(m.get("scenario") and cond.get("attacker") and cond.get("workload"))
 
 
 def dataset_card(rows):

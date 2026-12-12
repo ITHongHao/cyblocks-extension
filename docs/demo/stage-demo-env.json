@@ -1,0 +1,113 @@
+{
+ "name": "stage-demo",
+ "hosts": [
+  {
+   "name": "workstation-1",
+   "image": "ubuntu:22.04",
+   "ram": "512m",
+   "disk": "1g"
+  },
+  {
+   "name": "web",
+   "image": "vulnerables/cve-2014-6271",
+   "ram": "512m",
+   "disk": "1g"
+  }
+ ],
+ "subnets": [
+  {
+   "name": "office",
+   "cidr": "172.32.0.0/24"
+  }
+ ],
+ "routers": [],
+ "services": [
+  {
+   "name": "user-tools",
+   "protocol": "",
+   "port": "",
+   "version": "client tools"
+  },
+  {
+   "name": "http",
+   "protocol": "http",
+   "port": "80",
+   "version": "Apache mod_cgi"
+  }
+ ],
+ "vulnerabilities": [
+  {
+   "name": "shellshock-cve-2014-6271",
+   "cve": "CVE-2014-6271",
+   "description": "Bash Shellshock via Apache mod_cgi",
+   "severity": "critical"
+  }
+ ],
+ "misconfigurations": [],
+ "users": [
+  {
+   "name": "alice",
+   "privilege_level": "user",
+   "password": "alice-Pass1"
+  }
+ ],
+ "files": [
+  {
+   "name": "notes.txt",
+   "path": "/home/alice/notes.txt",
+   "sensitivity": "internal",
+   "contents": "todo: quarterly report"
+  }
+ ],
+ "connections": [
+  {
+   "from": "office",
+   "to": "workstation-1",
+   "fromType": "Subnet",
+   "toType": "Host",
+   "kind": "topology"
+  },
+  {
+   "from": "office",
+   "to": "web",
+   "fromType": "Subnet",
+   "toType": "Host",
+   "kind": "topology"
+  },
+  {
+   "from": "user-tools",
+   "to": "workstation-1",
+   "fromType": "Service",
+   "toType": "Host",
+   "kind": "service"
+  },
+  {
+   "from": "http",
+   "to": "web",
+   "fromType": "Service",
+   "toType": "Host",
+   "kind": "service"
+  },
+  {
+   "from": "shellshock-cve-2014-6271",
+   "to": "http",
+   "fromType": "Vulnerability",
+   "toType": "Service",
+   "kind": "vulnerability"
+  },
+  {
+   "from": "alice",
+   "to": "workstation-1",
+   "fromType": "User",
+   "toType": "Host",
+   "kind": "account"
+  },
+  {
+   "from": "notes.txt",
+   "to": "workstation-1",
+   "fromType": "File",
+   "toType": "Host",
+   "kind": "storage"
+  }
+ ]
+}
